@@ -898,6 +898,10 @@ def check_S53():
          "the Location row no longer reads the stored setting")
     off = method_body(gps, "set").split("else", 1)
     need(len(off) == 2 and "stopLocationListining()" in off[1], "turning Location off no longer stops the listener")
+    # review of #6: pausing stopped the listener and nothing restarted it
+    loc = re.sub(r"/\*.*?\*/", "", read(jfile("LocationManager.java")), flags=re.S)
+    need(re.search(r"@OnLifecycleEvent\(Lifecycle\.Event\.ON_RESUME\)\s*public void onResume\(\)\s*\{\s*startListing\(\);", loc),
+         "resuming no longer restarts the location listener (stills lose their geotag after a pause)")
     shot = method_body(read(jfile("PictureModuleApi2.java")), "captureStillPicture")
     need("getGlobal(SettingKeys.LOCATION_MODE).get()" in shot, "the still reads a location without asking the stored setting")
     for call in (r"cameraUiWrapper\.captureSessionHandler\.SetCaptureParameter\(CaptureRequest\.JPEG_GPS_LOCATION,\s*currentLocation\)",
@@ -928,6 +932,14 @@ def check_S55():
     secure = re.sub(r"//[^\n]*", "", method_body(read(jfile("SecureCamera.java")), "checkSecure"))
     need("Extra(" not in secure and "getExtras()" not in secure,
          "an intent extra starts the lock-screen camera again")
+    main = read(jfile("ActivityGlassCamMain.java"))
+    locked = method_body(main, "isLockedSecureCamera")
+    need("mSecureCamera.isSecureCamera()" in locked and re.search(r"return keyguard != null && keyguard\.isKeyguardLocked\(\);", locked),
+         "isLockedSecureCamera no longer asks the keyguard")
+    unlock = method_body(main, "runUnlocked")
+    need(re.search(r"if \(!isLockedSecureCamera\(\)\) \{\s*then\.run\(\);\s*return;\s*\}", unlock)
+         and re.search(r"requestDismissKeyguard\(this,[^;]*onDismissSucceeded\(\)\s*\{\s*then\.run\(\);", unlock, re.S),
+         "runUnlocked runs its action on a locked phone")
     pager = read(jfile("NextGenCameraUiSlidePagerAdapter.java"))
     need(re.search(r"return\s+cameraOnly\s*\?\s*1\s*:\s*3\s*;", method_body(pager, "getCount")),
          "the locked pager holds more than the camera page")
@@ -957,8 +969,11 @@ def check_S56():
     # audit 2026-12-07: reads past a short buffer, a one-byte overflow in copyString, a heap
     # overflow in the stacker on a multi-strip DNG, rawSize unset on the direct-buffer path
     writer = read(os.path.join(NATIVE, "DngWriter.cpp"))
-    for name in ("processTight", "processLoose", "processSXXX16crop"):
-        need(re.search(r"rawSize <= 0 \|\| needed > \(size_t\)rawSize\)\s*\{[^}]*return;", native_def(writer, name)),
+    for name, size in (("processTight", r"\(size_t\)dngProfile->rowSize \* dngProfile->rawheight"),
+                       ("processLoose", r"\(size_t\)dngProfile->rowSize \* dngProfile->rawheight"),
+                       ("processSXXX16crop", r"\(size_t\)dngProfile->rawwidht \* dngProfile->rawheight \* 2")):
+        need(re.search(r"const size_t needed = " + size + r";\s*if \(rawSize <= 0 \|\| needed > \(size_t\)rawSize\)\s*\{[^}]*return;",
+                       native_def(writer, name)),
              f"{name} no longer refuses a buffer shorter than its frame")
     # MIPI10 rows start every packed width rounded up to 8 bytes: legacy dumps pad the height and the
     # page, so rawSize / height is no stride there (review of #6: every row sheared)
@@ -971,7 +986,12 @@ def check_S56():
     raw = read(jfile("RawImageCapture.java"))
     need(re.search(r"int stride = \(\(5 \* width \+ 31\) >> 5\) << 3;", raw) and "buffer.get(bytes, r * stride, n)" in raw,
          "Camera2 RAW10 is no longer repacked to the stride the native unpacker reads")
-    need(re.search(r"sixteenBitInput && \(rawSize <= 0", native_def(writer, "writeRawStuff")),
+    stuff = native_def(writer, "writeRawStuff")
+    sixteen = re.search(r"const bool sixteenBitInput = ([^;]*);", stuff)
+    need(sixteen and all(t in sixteen.group(1) for t in
+                         ("COMPRESSION_JPEG", "RAW_16BIT_TO_10BIT", "RAW_16BIT_TO_12BIT", "rawType == RAW_16BIT\n", "QUADBAYER_16BIT")),
+         "a 16-bit path left the input size check")
+    need(re.search(r"sixteenBitInput && \(rawSize <= 0\s*\|\| \(size_t\)dngProfile->rawwidht \* dngProfile->rawheight \* 2 > \(size_t\)rawSize\)\)\s*\{[^}]*return;", stuff),
          "the 16-bit paths no longer check the input's size")
     fd = read(os.path.join(NATIVE, "RawToDng.cpp"))
     need(re.search(r"writer->rawSize\s*=", fd[fd.find("SetBayerDataBufferFD"):]), "the direct-buffer path leaves rawSize unset")
@@ -993,6 +1013,14 @@ def check_S57():
     cap = read(jfile("AbstractImageCapture.java"))
     drop = method_body(cap, "dropMismatchedPair")
     need("CaptureResult.SENSOR_TIMESTAMP" in drop and "image.getTimestamp()" in drop, "frames are no longer paired by timestamp")
+    need(re.search(r"if \(image\.getTimestamp\(\) < resultTs\) \{\s*image\.close\(\);\s*image = null;\s*\} else \{\s*result = null;", drop),
+         "a mismatched pair no longer drops its older half")
+    need(re.search(r"task = null;\s*result = null;", method_body(cap, "resetTask")), "a frame's result outlives its task again")
+    need(re.search(r"if \(image != null\)\s*image\.close\(\);\s*image = next;", method_body(cap, "onImageAvailable")),
+         "an unpaired image is replaced without a close")
+    save = method_body(cap, "getSaveTask")
+    need("SAVE_TASK_WAIT_MS" in save and re.search(r"if \(left <= 0\)", save) and "this.wait(left);" in save,
+         "getSaveTask can wait forever for an image")
     for name in ("onImageAvailable", "setCaptureResult"):
         body = method_body(cap, name)
         need("dropMismatchedPair();" in body and body.index("dropMismatchedPair();") < body.index("createTask();"),
