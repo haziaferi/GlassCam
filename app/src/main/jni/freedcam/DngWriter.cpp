@@ -395,6 +395,7 @@ void DngWriter::processTight(TIFF *tif) {
         dngProfile->rowSize =  -(-5 * dngProfile->rawwidht >> 5) << 3;
     const size_t needed = (size_t)dngProfile->rowSize * dngProfile->rawheight;
     if (rawSize <= 0 || needed > (size_t)rawSize) {
+        rawRefused = true;
         LOGD("processTight: %ld bytes hold no %d rows of %d", rawSize, dngProfile->rawheight, dngProfile->rowSize);
         return;
     }
@@ -403,6 +404,7 @@ void DngWriter::processTight(TIFF *tif) {
     buffer =(unsigned char *)calloc(bufSize, 1);
     if (buffer == NULL)
     {
+        rawRefused = true;
         LOGD("allocating buffer failed");
         return;
     }
@@ -445,6 +447,7 @@ void DngWriter::process10tight(TIFF *tif) {
     const int shouldberowsize = dngProfile->rawwidht * 10 / 8;
     LOGD("writer-RowSize: %ld  rawheight:%d ,rawwidht: %d", rawSize, height, dngProfile->rawwidht);
     if (ar == NULL || height <= 0 || shouldberowsize <= 0 || rawSize <= 0) {
+        rawRefused = true;
         LOGD("process10tight: nothing to write");
         return;
     }
@@ -455,6 +458,7 @@ void DngWriter::process10tight(TIFF *tif) {
     const long stride = -(-5 * dngProfile->rawwidht >> 5) << 3;
     if (stride < shouldberowsize
             || (size_t)stride * (height - 1) + shouldberowsize > (size_t)rawSize) {
+        rawRefused = true;
         LOGD("process10tight: %ld bytes hold no %d rows of %ld", rawSize, height, stride);
         return;
     }
@@ -491,11 +495,13 @@ void DngWriter::process12tight(TIFF *tif) {
     const int shouldberowsize = dngProfile->rawwidht*12/8;
     LOGD("writer-RowSize: %ld  rawheight:%d ,rawwidht: %d",  rawSize, height, dngProfile->rawwidht);
     if (ar == NULL || height <= 0 || shouldberowsize <= 0 || rawSize <= 0) {
+        rawRefused = true;
         LOGD("process12tight: nothing to write");
         return;
     }
     const long stride = rawSize / height;
     if (stride < shouldberowsize) {
+        rawRefused = true;
         LOGD("process12tight: %ld bytes hold no %d rows of %d", rawSize, height, shouldberowsize);
         return;
     }
@@ -532,12 +538,14 @@ void DngWriter::processLoose(TIFF *tif) {
     dngProfile->rowSize= (dngProfile->rawwidht+5)/6 << 3;
     const size_t needed = (size_t)dngProfile->rowSize * dngProfile->rawheight;
     if (rawSize <= 0 || needed > (size_t)rawSize) {
+        rawRefused = true;
         LOGD("processLoose: %ld bytes hold no %d rows of %d", rawSize, dngProfile->rawheight, dngProfile->rowSize);
         return;
     }
     buffer =(unsigned char *)calloc(dngProfile->rowSize, 1);
     if (buffer == NULL)
     {
+        rawRefused = true;
         LOGD("allocating buffer failed");
         return;
     }
@@ -643,11 +651,13 @@ void DngWriter::processSXXX16crop(TIFF *tif) {
     // width difference was odd, and out of bounds when the crop was larger than the frame.
     if (crop_width <= 0 || crop_height <= 0
             || crop_width > dngProfile->rawwidht || crop_height > dngProfile->rawheight) {
+        rawRefused = true;
         LOGD("crop %i x %i does not fit %i x %i", crop_width, crop_height, dngProfile->rawwidht, dngProfile->rawheight);
         return;
     }
     const size_t needed = (size_t)dngProfile->rawwidht * dngProfile->rawheight * 2;
     if (rawSize <= 0 || needed > (size_t)rawSize) {
+        rawRefused = true;
         LOGD("processSXXX16crop: %ld bytes hold no %i x %i frame", rawSize, dngProfile->rawwidht, dngProfile->rawheight);
         return;
     }
@@ -880,6 +890,7 @@ void DngWriter::writeRawStuff(TIFF *tif) {
             || dngProfile->rawType == QUADBAYER_16BIT;
     if (sixteenBitInput && (rawSize <= 0
             || (size_t)dngProfile->rawwidht * dngProfile->rawheight * 2 > (size_t)rawSize)) {
+        rawRefused = true;
         LOGD("%ld bytes hold no %i x %i 16-bit frame", rawSize, dngProfile->rawwidht, dngProfile->rawheight);
         return;
     }
@@ -925,8 +936,10 @@ void DngWriter::writeRawStuff(TIFF *tif) {
     }
     else if (dngProfile->rawType == QUADBAYER_16BIT)
         quadBayer16bit(tif);
-    else
+    else {
+        rawRefused = true;
         LOGD("rawType is not implented");
+    }
 }
 
 
@@ -960,10 +973,11 @@ void DngWriter::clear() {
     thumwidth = NULL;
 }
 
-void DngWriter::WriteDNG() {
+bool DngWriter::WriteDNG() {
 
     LOGD("init ext tags");
     LOGD("init ext tags done");
+    rawRefused = false;
     TIFF *tif;
     LOGD("has file description: %b", hasFileDes);
     if(hasFileDes == true)
@@ -979,12 +993,12 @@ void DngWriter::WriteDNG() {
         LOGD("no TIFF to write into");
         if (hasFileDes && fileDes >= 0)
             close(fileDes);
-        return;
+        return false;
     }
     if (bayerBytes == NULL || dngProfile == NULL) {
         LOGD("no bayer data or profile");
         TIFFClose(tif);
-        return;
+        return false;
     }
 
     LOGD("writeIfd0");
@@ -1048,5 +1062,6 @@ void DngWriter::WriteDNG() {
     TIFFClose(tif);
 
 
-    LOGD("DONE");
+    LOGD("DONE refused:%d", rawRefused);
+    return !rawRefused;
 }

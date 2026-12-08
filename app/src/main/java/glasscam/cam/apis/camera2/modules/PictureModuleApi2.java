@@ -85,6 +85,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     private boolean isBurstCapture = false;
 
     private final int max_images = 5;
+    private static final long FREE_IMAGE_WAIT_MS = 10000;
 
     protected CaptureType captureType;
     protected CaptureController captureController;
@@ -437,6 +438,13 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
 
         Log.d(TAG,"########### captureStillPicture ###########");
 
+        // D8: a frame needs a free buffer in every reader; RAW saves hold theirs until written, so
+        // a burst (or quick taps) waits here for one instead of crashing in acquireLatestImage
+        if (captureController != null)
+            for (StillImageCapture capture : captureController.getImageCaptures())
+                if (!capture.awaitFreeImage(FREE_IMAGE_WAIT_MS))
+                    Log.d(TAG, "no free image buffer after " + FREE_IMAGE_WAIT_MS + " ms");
+
         // C21: geotag only while the stored setting is on, and clear the request's GPS key
         // otherwise - it stays in the still-capture builder until the session is rebuilt.
         Location currentLocation = null;
@@ -569,8 +577,23 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     }
 
 
+    /**
+     * F2: a burst frame whose save failed is not reported, but when it was the burst's last save the
+     * frames that did save are still handed on (until 4.3.106 a broken file went with them).
+     */
     @Override
-    public void internalFireOnWorkDone(BaseHolder file)
+    public synchronized void internalFireOnWorkFailed()
+    {
+        Log.d(TAG, "internalFireOnWorkFailed BurstCount:" + BurstCounter.getBurstCount() + " imageCount:" + BurstCounter.getImageCaptured());
+        if (isBurstCapture && BurstCounter.getBurstCount() == BurstCounter.getImageCaptured() && !filesSaved.isEmpty()) {
+            fireOnWorkFinish(filesSaved.toArray(new BaseHolder[filesSaved.size()]));
+            filesSaved.clear();
+        }
+    }
+
+    // synchronized: the save pool's threads report concurrently and filesSaved is a plain list
+    @Override
+    public synchronized void internalFireOnWorkDone(BaseHolder file)
     {
         Log.d(TAG, "internalFireOnWorkDone BurstCount:" + BurstCounter.getBurstCount() + " imageCount:" + BurstCounter.getImageCaptured());
         if (isBurstCapture && BurstCounter.getBurstCount() >= BurstCounter.getImageCaptured()) {

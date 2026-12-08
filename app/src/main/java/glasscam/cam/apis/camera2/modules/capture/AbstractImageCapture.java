@@ -36,6 +36,60 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
         imageReader.setOnImageAvailableListener(this,sharedCameraBackground);
     }
 
+    /**
+     * D8: Images that save tasks still hold. The reader has max_images buffers, and a burst of RAW
+     * frames handed to slow DNG saves used them all, so acquireLatestImage threw on the 6th frame.
+     */
+    private int imagesHeldByTasks;
+    private final Object heldLock = new Object();
+
+    /** Wraps a task that keeps this reader's Image until it has run (closed or not, it is done). */
+    protected ImageTask holdingImage(final ImageTask inner) {
+        synchronized (heldLock) {
+            imagesHeldByTasks++;
+        }
+        return new ImageTask() {
+            @Override
+            public boolean process() {
+                return inner.process();
+            }
+
+            @Override
+            public void run() {
+                try {
+                    super.run();
+                } finally {
+                    synchronized (heldLock) {
+                        imagesHeldByTasks--;
+                        heldLock.notifyAll();
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * Waits until the reader can hand out the next frame's Image (one buffer kept free), at most
+     * timeoutMs; false when it timed out and the next acquire may still fail.
+     */
+    public boolean awaitFreeImage(long timeoutMs) {
+        synchronized (heldLock) {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (imagesHeldByTasks >= max_images - 1) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0)
+                    return false;
+                try {
+                    heldLock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     /** How long getSaveTask waits for a frame's image once its result is in. */
     private static final long SAVE_TASK_WAIT_MS = 10000;
     private boolean released;

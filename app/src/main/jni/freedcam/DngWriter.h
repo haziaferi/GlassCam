@@ -113,8 +113,11 @@ public:
         baselineExposureOffset = 0;
     }
 
-    void WriteDNG();
+    // false when nothing usable was written: no file, no data, or an unpacker refused the input (F2)
+    bool WriteDNG();
     void clear();
+    // set by an unpacker that refuses its input; WriteDNG then reports the file as not written
+    bool rawRefused = false;
 
 
 };

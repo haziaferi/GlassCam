@@ -24,6 +24,7 @@ import android.content.Context;
 import android.location.Location;
 import android.location.LocationListener;
 import android.os.Bundle;
+import android.os.SystemClock;
 
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleObserver;
@@ -41,7 +42,7 @@ public class LocationManager implements LocationListener, LifecycleObserver
 {
     private final String TAG = LocationManager.class.getSimpleName();
     private final android.location.LocationManager locationManager;
-    private Location currentLocation;
+    private volatile Location currentLocation;   // set on the main looper, read on the camera thread
     private boolean isStarted = false;
     private final SettingsManager settingsManager;
     private final UserMessageHandler userMessageHandler;
@@ -53,9 +54,11 @@ public class LocationManager implements LocationListener, LifecycleObserver
         this.userMessageHandler = userMessageHandler;
     }
 
+    /** The fix to tag a capture with, or null when the last one has grown stale (F7). */
     public Location getCurrentLocation()
     {
-        return currentLocation;
+        Location location = currentLocation;
+        return isFresh(location) ? location : null;
     }
 
     @OnLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -132,19 +135,44 @@ public class LocationManager implements LocationListener, LifecycleObserver
         }
     }
 
-    private Location getBetterLocation(Location location1, Location location2)
+    /**
+     * F7: the better of two fixes, or null when neither is fresh. Until 4.3.106 two fixes were never
+     * aged (a last-known fix from days ago could win), the accuracy test was inverted (the wider
+     * radius won), and a single fix had to be under 300 ms old, so most new fixes were dropped.
+     * Age is measured on the elapsed-realtime clock, which the device's wall clock cannot skew.
+     */
+    static Location getBetterLocation(Location location1, Location location2)
     {
-        Location out = null;
-        if (location1 != null && location2 != null)
-        {
-            out = location1.getTime() > location2.getTime() && location1.getAccuracy() > location2.getAccuracy() ? location1 : location2;
-        }
-        else if (location1 != null && location1.getTime() > System.currentTimeMillis() - 300)
-            out = location1;
-        else if(location2 != null && location2.getTime() > System.currentTimeMillis() - 300)
-            out = location2;
-        return out;
+        boolean fresh1 = isFresh(location1);
+        boolean fresh2 = isFresh(location2);
+        if (!fresh1)
+            return fresh2 ? location2 : null;
+        if (!fresh2)
+            return location1;
+        long newerBy = location2.getElapsedRealtimeNanos() - location1.getElapsedRealtimeNanos();
+        if (newerBy > SIGNIFICANTLY_NEWER_NS)
+            return location2;   // the old one may be far from where the person is now
+        if (newerBy < -SIGNIFICANTLY_NEWER_NS)
+            return location1;
+        float radius1 = location1.hasAccuracy() ? location1.getAccuracy() : Float.MAX_VALUE;
+        float radius2 = location2.hasAccuracy() ? location2.getAccuracy() : Float.MAX_VALUE;
+        if (radius1 != radius2)
+            return radius1 < radius2 ? location1 : location2;   // the smaller radius is the more accurate fix
+        return newerBy >= 0 ? location2 : location1;
     }
+
+    private static boolean isFresh(Location location)
+    {
+        if (location == null)
+            return false;
+        long ageNs = SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos();
+        return ageNs >= 0 && ageNs <= MAX_FIX_AGE_NS;
+    }
+
+    /** A fix older than this is not where the photo is taken: no geotag beats a wrong one. */
+    private static final long MAX_FIX_AGE_NS = 5L * 60 * 1_000_000_000L;
+    /** Within this, two fixes count as simultaneous and accuracy decides. */
+    private static final long SIGNIFICANTLY_NEWER_NS = 30L * 1_000_000_000L;
 
     @Override
     public void onLocationChanged(Location location) {

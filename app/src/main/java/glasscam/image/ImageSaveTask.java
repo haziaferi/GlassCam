@@ -230,52 +230,63 @@ public class ImageSaveTask extends ImageTask
         rawToDng.setBaselineExposureOffset(baselineExposureOffset);
         rawToDng.setBayerGreenSplit(greensplit);
         rawToDng.setCropWidthHeight(crop_width,crop_height);
-        BaseHolder fileholder = fileListController.getNewImgFileHolder(filename);
-        if (fileholder == null) {   // refused: the GlassCam/ folder is unavailable (the user was told)
-            if (image != null)
-                image.close();
-            return;
-        }
-        if (fileholder instanceof FileHolder) {
-            rawToDng.setBayerData(bytesTosave, filename.getAbsolutePath());
-        }
-        else if(fileholder instanceof UriHolder) {
-            try {
+        BaseHolder fileholder = null;
+        boolean written = false;
+        try {
+            // null when refused (the GlassCam/ folder is unavailable, the user was told): reported as failed below
+            fileholder = fileListController.getNewImgFileHolder(filename);
+            // F2: the writer runs only on a file that opened, and its result decides what is reported;
+            // until 4.3.106 a failed open still ran the writer and every save was reported as a capture
+            if (fileholder instanceof FileHolder) {
+                rawToDng.setBayerData(bytesTosave, filename.getAbsolutePath());
+                written = rawToDng.WriteDngWithProfile(profile);
+            }
+            else if(fileholder instanceof UriHolder) {
                 pfd = ((UriHolder)fileholder).getParcelFileDescriptor();
                 if (bytesTosave != null)
                     rawToDng.SetBayerDataFD(bytesTosave, pfd, filename.getName());
                 else
                     rawToDng.SetBayerDataBufFD(image.getPlanes()[0].getBuffer(), pfd, filename.getName());
-            } catch (FileNotFoundException e) {
-                e.printStackTrace();
+                written = rawToDng.WriteDngWithProfile(profile);
             }
+        } catch (FileNotFoundException | RuntimeException e) {
+            Log.WriteEx(e);
+        } finally {
+            if (image != null)
+                image.close();   // after the write: SetBayerDataBufFD reads the plane in place
         }
-
-        rawToDng.WriteDngWithProfile(profile);
-        if (image != null)
-        {
-            image.close();
-        }
-        moduleInterface.internalFireOnWorkDone(fileholder);
+        reportSave(fileholder, written);
     }
 
     private void saveJpeg()
     {
         Log.d(TAG, "Start Saving Bytes");
         BaseHolder fileholder = fileListController.getNewImgFileHolder(filename);
-        if (fileholder == null)   // refused: the GlassCam/ folder is unavailable (the user was told)
+        if (fileholder == null) {   // refused: the GlassCam/ folder is unavailable (the user was told)
+            moduleInterface.internalFireOnWorkFailed();
             return;
-        try {
-            BufferedOutputStream outStream = new BufferedOutputStream(fileholder.getOutputStream());
+        }
+        boolean written = false;
+        try (BufferedOutputStream outStream = new BufferedOutputStream(fileholder.getOutputStream())) {
             outStream.write(bytesTosave);
             outStream.flush();
-            outStream.close();
-        } catch (IOException e) {
+            written = true;
+        } catch (IOException | RuntimeException e) {
             Log.WriteEx(e);
         }
-        if (fileholder != null)
-            moduleInterface.internalFireOnWorkDone(fileholder);
+        reportSave(fileholder, written);
         Log.d(TAG, "End Saving Bytes");
+    }
+
+    /** F2: a written file is reported as the capture; a failed one is deleted and reported as failed. */
+    private void reportSave(BaseHolder fileholder, boolean written)
+    {
+        if (written) {
+            moduleInterface.internalFireOnWorkDone(fileholder);
+            return;
+        }
+        deleteFailedSave(fileholder);
+        moduleInterface.internalFireOnWorkFailed();
     }
 
 

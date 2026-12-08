@@ -722,7 +722,8 @@ def check_S41():
     need(re.search(r"startsWith\(\"content\"\)", body) and "holderUri(b)" in body, "content:// files are no longer matched against the gallery's list")
     need("convertFiles.isEmpty()" in body, "an unresolved file crashes the converter again (get(0) on an empty list)")
     # a second conversion of the same raw appended to the old DNG (doubled the file) while its output opened "rw"
-    opens = re.findall(r"openFileDescriptor\([^;]*?\"(\w+)\"\)", src)
+    # (4.3.106: a read-only "r" open sizes the input; only the opens that write are the output)
+    opens = [m for m in re.findall(r"openFileDescriptor\([^;]*?\"(\w+)\"\)", src) if "w" in m]
     need(opens and all(m == "rwt" for m in opens), f"the converter opens its output without truncating it: {opens}")
 
 
@@ -1028,6 +1029,149 @@ def check_S57():
     raw = read(jfile("RawImageCapture.java"))
     need(re.search(r"pairsResultByTimestamp\(\)\s*\{\s*return true;", raw), "RAW captures no longer pair by timestamp")
     need(re.search(r"process_rawWithDngConverter\(bytes, DngProfile\.Mipi,", raw), "RAW10 hands the Image itself to the save task again")
+
+
+def check_S58():
+    """[S-58] Af-Bracket takes the burst setting's count, never divides by zero, and puts back the AF mode and focus distance it found"""
+    # audit 2026-12-07 (D3): PICSTOTAKE was the setting's index ("1" is index 0): a division by zero
+    src = read(jfile("AfBracketApi2.java"))
+    start = method_body(src, "onStartTakePicture")
+    need("PICSTOTAKE = BurstCounter.getBurstCount();" in start, "Af-Bracket takes the burst setting's index again")
+    need(re.search(r"return PICSTOTAKE > 1 \? range / \(PICSTOTAKE - 1\) : 0;", method_body(src, "stepFor")),
+         "the focus step divides by PICSTOTAKE - 1 unguarded")
+    need("/ (PICSTOTAKE" not in src.replace(method_body(src, "stepFor"), ""), "a focus step is computed outside stepFor again")
+    need("afModeBefore = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE)" in start
+         and "focusDistanceBefore = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.LENS_FOCUS_DISTANCE)" in start,
+         "Af-Bracket no longer saves the AF mode and focus distance it found")
+    fin = method_body(src, "finishCapture")
+    need(re.search(r"BurstCounter\.getImageCaptured\(\) >= BurstCounter\.getBurstCount\(\)", fin)
+         and "SetPreviewParameter(CaptureRequest.CONTROL_AF_MODE, afModeBefore" in fin
+         and "LENS_FOCUS_DISTANCE, focusDistanceBefore" in fin,
+         "the last bracket frame no longer restores the AF mode and focus distance")
+
+
+def check_S59():
+    """[S-59] the interval loop waits a bounded time for each save, a stop wakes it, and an older run's loop ends itself"""
+    # audit 2026-12-07 (B1): an untimed wait() with no flag; a restart ran two loops
+    src = read(jfile("IntervalHandler.java"))
+    wait = method_body(src, "awaitCapture")
+    need("waitForCaptureEnd.wait(left);" in wait and "CAPTURE_WAIT_MS" in wait and "!captureDone" in wait,
+         "the loop waits for a save without a deadline or a flag")
+    need("waitForCaptureEnd.wait();" not in src, "an untimed wait is back in the interval loop")
+    need(re.search(r"captureDone = true;[^\n]*\n\s*waitForCaptureEnd\.notifyAll\(\);", method_body(src, "notifyImageCaptured")),
+         "a notify that comes before the wait is lost again")
+    cancel = method_body(src, "CancelInterval")
+    need("run++;" in cancel and "waitForCaptureEnd.notifyAll();" in cancel, "a stop no longer wakes and retires the waiting loop")
+    need(re.search(r"return working && run == myRun;", method_body(src, "isCurrent")), "a loop no longer checks that its run is current")
+    need(re.search(r"while \([^\n]*&& isCurrent\(myRun\)\)", src), "the loop runs on after its run was replaced")
+    need("private final SuperDoWork picmodule;" in src, "Destroy can null the module the next run calls (the handler outlives DestroyModule)")
+    api2 = read(jfile("IntervalApi2.java"))
+    need("intervalHandler.notifyImageCaptured();" in method_body(api2, "internalFireOnWorkFailed"),
+         "a failed save no longer ends the interval's wait")
+    need("module_isWorking = false;" in method_body(api2, "IntervalCaptureIsDone"),
+         "a finished run leaves the module 'working', so the next press stops instead of starting")
+
+
+def check_S60():
+    """[S-60] pause and resume: the recording session's close rebuilds no torn-down preview, each activity keeps its camera handler, and a resume with no camera calls nothing on it"""
+    # audit 2026-12-07 (D7, B2, B3)
+    video = read(jfile("VideoModuleApi2.java"))
+    rec = video[video.find("recordingSessionCallback = new StateCallback"):]
+    need(re.search(r"if \(restartPreviewOnClose\.getAndSet\(false\)\)[^\n]*\n\s*startPreview\(\);", method_body(rec, "onClosed")),
+         "the recording session's onClosed restarts the preview unconditionally again")
+    destroy = method_body(video, "DestroyModule")
+    need("restartPreviewOnClose.set(false);" in destroy and destroy.index("stopRecording(true)") < destroy.index("restartPreviewOnClose.set(false);"),
+         "tearing the module down no longer cancels the preview restart")
+    need("restartPreviewOnClose.set(true);" in method_body(video, "stopRecording"), "a stop the person asked for no longer brings the preview back")
+    th = read(jfile("CameraThreadHandler.java"))
+    need(re.search(r"if \(cameraThreadHandler == owner\)\s*cameraThreadHandler = null;", method_body(th, "close")),
+         "closing drops another activity's camera handler again")
+    mgr = read(jfile("CameraApiManager.java"))
+    need("CameraThreadHandler.close(cameraThreadHandler);" in method_body(mgr, "destroy"), "an activity no longer closes only its own handler")
+    resume = method_body(mgr, "onResume")
+    need("CameraThreadHandler.install(cameraThreadHandler);" in resume, "a resumed activity no longer takes its camera handler back")
+    need(re.search(r"else if \(cam != null && !cam\.isCameraOpen\(\)\)", resume) and "camera.isCameraOpen()" not in resume,
+         "a resume during the feature detector calls into a missing camera again")
+
+
+def check_S61():
+    """[S-61] a DNG save holds back the next still until an Image is free, and the platform DNG writer closes everything on every path"""
+    # audit 2026-12-07 (D8): five held Images ran the reader dry; DngCreator's unchecked exceptions killed the save thread
+    cap = read(jfile("AbstractImageCapture.java"))
+    need(re.search(r"while \(imagesHeldByTasks >= max_images - 1\)", method_body(cap, "awaitFreeImage")),
+         "the free-Image wait no longer counts the Images save tasks hold")
+    need(re.search(r"finally \{\s*synchronized \(heldLock\) \{\s*imagesHeldByTasks--;", cap), "a finished save task no longer gives its Image back")
+    need("task = holdingImage(task);" in read(jfile("RawImageCapture.java")), "a RAW save task no longer counts its held Image")
+    still = method_body(read(jfile("PictureModuleApi2.java")), "captureStillPicture")
+    need("capture.awaitFreeImage(FREE_IMAGE_WAIT_MS)" in still, "a still is requested without waiting for a free Image")
+    dng = read(jfile("ImageTaskDngConverter.java"))
+    body = method_body(dng, "process")
+    need(re.search(r"catch \(IOException \| RuntimeException ex\)", body), "DngCreator's unchecked exceptions escape the save thread again")
+    need(body.index("dngCreator = new DngCreator(") > body.index("try"), "the DngCreator is built outside the try")
+    need(re.search(r"finally \{\s*if \(dngCreator != null\)\s*dngCreator\.close\(\);\s*if \(image != null\)\s*image\.close\(\);", body),
+         "the Image or the creator is not closed on every path")
+    need("try (OutputStream out = fileholder.getOutputStream())" in body, "the DNG's output stream is left open")
+
+
+def check_S62():
+    """[S-62] a failed save is deleted and reported as failed, never as a capture; the native writer says when it refused the data"""
+    # audit 2026-12-07 (F2): failed writes were reported as captures
+    writer = read(os.path.join(NATIVE, "DngWriter.cpp"))
+    need(writer.count("rawRefused = true;") >= 12, "a native unpacker refuses its data without telling WriteDNG")
+    wd = native_def(writer, "WriteDNG")
+    need("rawRefused = false;" in wd and wd.rstrip().rstrip("}").rstrip().endswith("return !rawRefused;"),
+         "WriteDNG no longer reports a refused frame")
+    need(wd.count("return false;") == 2, "WriteDNG reports a file that did not open, or a frame with no data, as written")
+    jni = read(os.path.join(NATIVE, "RawToDng.cpp"))
+    need("return written ? JNI_TRUE : JNI_FALSE;" in jni, "the JNI WriteDNG drops the writer's result")
+    r2d = read(jfile("RawToDng.java"))
+    need("private native boolean WriteDNG(" in r2d and "return written;" in method_body(r2d, "WriteDngWithProfile"),
+         "WriteDngWithProfile no longer returns whether it wrote")
+    save = read(jfile("ImageSaveTask.java"))
+    raw = method_body(save, "saveRawToDng")
+    need(raw.count("written = rawToDng.WriteDngWithProfile(profile);") == 2 and "reportSave(fileholder, written);" in raw,
+         "a DNG save is reported whatever the writer said")
+    jpeg = method_body(save, "saveJpeg")
+    need(jpeg.index("written = true;") > jpeg.index("outStream.write(bytesTosave);") and "reportSave(fileholder, written);" in jpeg,
+         "a JPEG save is reported before it is written")
+    need(re.search(r"if \(written\) \{\s*moduleInterface\.internalFireOnWorkDone\(fileholder\);\s*return;\s*\}\s*deleteFailedSave\(fileholder\);\s*moduleInterface\.internalFireOnWorkFailed\(\);",
+                   method_body(save, "reportSave")), "a failed save is reported as a capture or left on disk")
+    need("internalFireOnWorkDone(" not in jpeg and "internalFireOnWorkDone(" not in raw, "a save path reports a capture without checking it")
+    dng = method_body(read(jfile("ImageTaskDngConverter.java")), "process")
+    need(re.search(r"if \(written\)\s*moduleInterface\.internalFireOnWorkDone\(fileholder\);\s*else\s*moduleInterface\.internalFireOnWorkFailed\(\);", dng)
+         and re.search(r"if \(!written\)\s*deleteFailedSave\(fileholder\);", dng),
+         "the platform DNG path reports or keeps a failed file")
+    pic = read(jfile("PictureModuleApi2.java"))
+    need("fireOnWorkFinish(filesSaved.toArray(" in method_body(pic, "internalFireOnWorkFailed"),
+         "a burst whose last save failed no longer hands on its other frames")
+
+
+def check_S63():
+    """[S-63] the converter writes each raw into its own DNG through that DNG's own URI, reads the whole raw, and deletes only a DNG it made or truncated"""
+    # audit 2026-12-07 (F1): a batch wrote every raw into the first file; findFile(name) returned null on SAF
+    src = read(jfile("DngConvertingFragment.java"))
+    need(not re.search(r"private\s+BaseHolder\s+out\s*;", src), "the converter's output is a field shared by every raw again")
+    body = method_body(src, "convertRawToDng")
+    need("BaseHolder out = null;" in body, "the converter no longer makes a fresh output per raw")
+    need("findFile(" not in body and "String target = holderUri(out);" in body, "the output is looked up again by name instead of its own URI")
+    need("available()" not in src and "readAll(in)" in body, "the converter reads only what the stream says is available")
+    need(re.search(r"if \(created \|\| opened\) \{", body), "a failed conversion deletes an existing DNG it never opened, or leaves an empty one")
+    need("written = dng.WriteDngWithProfile(dngprofile);" in body, "the converter ignores whether the DNG was written")
+
+
+def check_S64():
+    """[S-64] a geotag comes from a fix at most 5 minutes old; a clearly newer fix wins, otherwise the smaller accuracy radius"""
+    # audit 2026-12-07 (F7): no age check on two fixes, an inverted accuracy test, a 300 ms window for one
+    src = re.sub(r"/\*.*?\*/", "", read(jfile("LocationManager.java")), flags=re.S)
+    need("MAX_FIX_AGE_NS = 5L * 60 * 1_000_000_000L" in src, "the geotag's age limit is no longer 5 minutes")
+    need(re.search(r"SystemClock\.elapsedRealtimeNanos\(\) - location\.getElapsedRealtimeNanos\(\)", method_body(src, "isFresh")),
+         "a fix is aged on the wall clock (or not at all) again")
+    better = method_body(src, "getBetterLocation")
+    need(re.search(r"return radius1 < radius2 \? location1 : location2;", better), "the wider accuracy radius wins again")
+    need(re.search(r"if \(!fresh1\)\s*return fresh2 \? location2 : null;", better), "a stale fix can still win")
+    need("currentTimeMillis() - 300" not in src, "a new fix has to be under 300 ms old again")
+    need(re.search(r"return isFresh\(location\) \? location : null;", method_body(src, "getCurrentLocation")),
+         "a stale fix is handed to the capture")
 
 
 # --------------------------------------------------------------------------------------------

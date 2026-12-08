@@ -47,6 +47,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import camera2_hidden_keys.qcom.CaptureRequestQcom;
 import glasscam.ActivityAbstract;
@@ -77,6 +78,8 @@ import glasscam.utils.VideoMediaProfile;
 public class VideoModuleApi2 extends AbstractModuleApi2 {
     private final String TAG = VideoModuleApi2.class.getSimpleName();
     private boolean isRecording;
+    /** Set by a stop that should bring the preview back once the recording session has closed. */
+    private final AtomicBoolean restartPreviewOnClose = new AtomicBoolean();
     private boolean isLowStorage;
     private VideoMediaProfile currentVideoProfile;
     private Surface previewsurface;
@@ -174,6 +177,9 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
             parameterHandler.get(SettingKeys.M_BURST).setViewState(AbstractParameter.ViewState.Visible);
         if (isRecording)
             stopRecording(true);
+        // D7: the recording session closes asynchronously; its onClosed must not rebuild a preview on a
+        // module that is being torn down (pause, module switch), whose surfaces are released below.
+        restartPreviewOnClose.set(false);
         Log.d(TAG, "DestroyModule");
         try {
             videoRecorder.release();
@@ -221,6 +227,7 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
         Log.d(TAG,"remove surface record");
         if (removesurface)
             cameraUiWrapper.captureSessionHandler.RemoveSurface(recorderSurface);
+        restartPreviewOnClose.set(true);
         cameraUiWrapper.captureSessionHandler.CloseCaptureSession();
 
         recorderSurface = null;
@@ -550,7 +557,8 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
         public void onClosed(@NonNull CameraCaptureSession session) {
             super.onClosed(session);
             Log.d(TAG, "onClosed");
-            startPreview();
+            if (restartPreviewOnClose.getAndSet(false))   // only after a stop the user asked for (D7)
+                startPreview();
         }
 
         @Override

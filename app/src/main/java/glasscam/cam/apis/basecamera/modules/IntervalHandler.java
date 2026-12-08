@@ -35,7 +35,7 @@ import glasscam.utils.Log;
  */
 public class IntervalHandler
 {
-    private SuperDoWork picmodule;
+    private final SuperDoWork picmodule;
 
     private final String TAG = IntervalHandler.class.getSimpleName();
 
@@ -44,7 +44,12 @@ public class IntervalHandler
     //how long the interval should run, 0 = infinity, maybe its need a check if sd is full^^
     private int fullIntervalCaptureDuration;
     private long startTime;
-    private boolean working;
+    // working, run and captureDone are guarded by waitForCaptureEnd; working is volatile for IsWorking()
+    private volatile boolean working;
+    private int run;
+    private boolean captureDone;
+    /** Longest wait for one capture to be saved: room for a long manual exposure plus a DNG write. */
+    private static final long CAPTURE_WAIT_MS = 120_000;
     //holds the time that is gone bevor next capture happens in Sec
     private int timeGoneTillNextCapture;
 
@@ -80,22 +85,26 @@ public class IntervalHandler
     {
         if (working)
             CancelInterval();
-        picmodule = null;
+        // picmodule stays: the module keeps this handler across DestroyModule/InitModule, and until
+        // 4.3.106 the next run after a module switch dereferenced the null it left here
     }
 
     public void notifyImageCaptured()
     {
         synchronized (waitForCaptureEnd) {
-            waitForCaptureEnd.notify();
+            captureDone = true;   // kept until the loop reads it, so a notify before the wait is not lost
+            waitForCaptureEnd.notifyAll();
         }
     }
 
     public void StartInterval()
     {
-        if (working)
-            return;
+        synchronized (waitForCaptureEnd) {
+            if (working)
+                return;
+            working = true;
+        }
         Log.d(TAG, "Start Interval" + " " + Thread.currentThread().getName());
-        working = true;
 
         startTime = SystemClock.uptimeMillis();
         String sleep = settingsManager.get(SettingKeys.INTERVAL_SHUTTER_SLEEP).get();
@@ -122,19 +131,29 @@ public class IntervalHandler
     private void startInterval()
     {
         Log.d(TAG, "Start IntervalThread" + " " + Thread.currentThread().getName());
-        intervalBackgroundHandler = SharedBackgroundHandlerPool.getInstance().requestHandler("IntervalHandler");
+        final int myRun;
+        final Handler handler;
+        synchronized (waitForCaptureEnd) {
+            myRun = ++run;   // B1: a loop left over from a cancelled run sees the change and ends
+            captureDone = false;
+            handler = SharedBackgroundHandlerPool.getInstance().requestHandler("IntervalHandler");
+            intervalBackgroundHandler = handler;
+        }
         // Use handler.post() instead of creating a new Thread for background work
-        intervalBackgroundHandler.post(() ->
+        handler.post(() ->
         {
             Log.d(TAG, "Started IntervalThread" + " " + Thread.currentThread().getName());
-            working = true;
-            picmodule.SuperDoTheWork();
+            SuperDoWork module = picmodule;
+            if (!isCurrent(myRun))
+                return;   // cancelled before it started: the cancel released the handler
+            module.SuperDoTheWork();
+            awaitCapture(myRun);
             boolean captureTimeOver=isIntervalCaptureTimeOver();
             long startTimeCapture = 0;
             long endTimeCapture = 0;
             long captureTime = 0;
             long sleep = 0;
-            while (!Thread.currentThread().isInterrupted() && !captureTimeOver && working)
+            while (!Thread.currentThread().isInterrupted() && !captureTimeOver && isCurrent(myRun))
             {
                 Log.d(TAG, "capturetimeover:"+captureTime + " startimeCapture:"+startTimeCapture + " captureTime:"+captureTime
                         + " timeleftToNextCapture:"+ timeGoneTillNextCapture + " sleepTimeBetweenCapture:" + sleepTimeBetweenCaptures);
@@ -146,15 +165,10 @@ public class IntervalHandler
                 else {
                     Log.d(TAG, "Start ImageCapture");
                     startTimeCapture = SystemClock.uptimeMillis();
-                    picmodule.SuperDoTheWork();
-                    synchronized (waitForCaptureEnd)
-                    {
-                        try {
-                            waitForCaptureEnd.wait();
-                        } catch (InterruptedException e) {
-                            e.printStackTrace();
-                        }
-                    }
+                    module.SuperDoTheWork();
+                    awaitCapture(myRun);
+                    if (!isCurrent(myRun))
+                        break;
                     endTimeCapture = SystemClock.uptimeMillis();
                     captureTime = endTimeCapture - startTimeCapture;
                     if (captureTime > 0)
@@ -169,28 +183,78 @@ public class IntervalHandler
                     try {
                         Thread.sleep(sleep);
                     } catch (InterruptedException e) {
-                        e.printStackTrace();
+                        Thread.currentThread().interrupt();
                     }
                 }
                 captureTimeOver=isIntervalCaptureTimeOver();
                 Log.d(TAG,"CaptureTime is Over: " + captureTimeOver);
-                if (captureTimeOver)
-                    picmodule.IntervalCaptureIsDone();
+                if (captureTimeOver && isCurrent(myRun))
+                    module.IntervalCaptureIsDone();
             }
-            working = false;
+            synchronized (waitForCaptureEnd) {
+                if (run == myRun) {   // ended on its own (time over): a cancel or a newer run did not
+                    working = false;
+                    releaseHandlerLocked();
+                }
+            }
             Log.d(TAG, "Stopped IntervalThread" + " " + Thread.currentThread().getName());
         });
         Log.d(TAG, "IntervalHandler thread started via shared pool");
     }
 
+    private boolean isCurrent(int myRun)
+    {
+        synchronized (waitForCaptureEnd) {
+            return working && run == myRun;
+        }
+    }
+
+    /**
+     * Waits for the capture just started to be saved (notifyImageCaptured), for at most
+     * CAPTURE_WAIT_MS. B1: the wait had no timeout and no flag, so a save that was refused or failed
+     * (no notify), or a notify that came before the wait, left the loop asleep forever; a cancel
+     * now wakes it too.
+     */
+    private void awaitCapture(int myRun)
+    {
+        synchronized (waitForCaptureEnd) {
+            long deadline = SystemClock.uptimeMillis() + CAPTURE_WAIT_MS;
+            while (!captureDone && working && run == myRun) {
+                long left = deadline - SystemClock.uptimeMillis();
+                if (left <= 0) {
+                    Log.d(TAG, "No saved image after " + CAPTURE_WAIT_MS + " ms, going on");
+                    break;
+                }
+                try {
+                    waitForCaptureEnd.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            captureDone = false;
+        }
+    }
+
     public void CancelInterval()
     {
         Log.d(TAG, "Cancel Interval");
-        working = false;
-        SharedBackgroundHandlerPool.getInstance().releaseHandler("IntervalHandler");
-        intervalBackgroundHandler = null;
+        synchronized (waitForCaptureEnd) {
+            working = false;
+            run++;
+            waitForCaptureEnd.notifyAll();   // B1: wake a loop waiting on a capture so it ends now
+            releaseHandlerLocked();
+        }
         timeGoneTillNextCapture = 0;
         sleepTimeBetweenCaptures = 0;
+    }
+
+    /** Gives back the pool handler this run requested, once (caller holds waitForCaptureEnd). */
+    private void releaseHandlerLocked()
+    {
+        if (intervalBackgroundHandler != null)
+            SharedBackgroundHandlerPool.getInstance().releaseHandler("IntervalHandler");
+        intervalBackgroundHandler = null;
     }
 
     private void sendMsg()

@@ -33,8 +33,9 @@ public class CameraApiManager<C extends CameraWrapperInterface> implements Previ
 
 
     private BackgroundHandlerThread backgroundHandlerThread;
+    private CameraThreadHandler cameraThreadHandler;
     private final SettingsManager settingsManager;
-    private C camera;
+    private volatile C camera;   // written on the camera thread (switchCamera), read on the UI thread
     private boolean PreviewSurfaceRdy;
     private final PreviewController previewController;
     private final CaptureStateChangedEventHandler captureStateChangedEventHandler;
@@ -56,8 +57,7 @@ public class CameraApiManager<C extends CameraWrapperInterface> implements Previ
         Log.d(TAG,"Create camera BackgroundHandler");
         backgroundHandlerThread = new BackgroundHandlerThread(TAG);
         backgroundHandlerThread.create();
-        new CameraThreadHandler(backgroundHandlerThread.getThread().getLooper());
-
+        cameraThreadHandler = new CameraThreadHandler(backgroundHandlerThread.getThread().getLooper());
     }
 
     public void clearEventListners()
@@ -71,7 +71,8 @@ public class CameraApiManager<C extends CameraWrapperInterface> implements Previ
     {
         Log.d(TAG,"Destroy camera BackgroundHandler");
         backgroundHandlerThread.destroy();
-        CameraThreadHandler.close();
+        CameraThreadHandler.close(cameraThreadHandler);   // B2: never another activity's handler
+        cameraThreadHandler = null;
     }
 
     private void loadFeatureDetector() {
@@ -87,12 +88,14 @@ public class CameraApiManager<C extends CameraWrapperInterface> implements Previ
 
     public void onResume()
     {
-        Log.d(TAG, "onResume camera null:" + (camera == null) + " PreviewSurfaceRdy:" + PreviewSurfaceRdy + " cameraIsOpen:" + (camera != null && camera.isCameraOpen()));
-        if (camera == null)
-            switchCamera();
+        CameraThreadHandler.install(cameraThreadHandler);   // B2: this activity's handler is the live one again
+        C cam = camera;   // one read: switchCamera() replaces it on the camera thread
+        Log.d(TAG, "onResume camera null:" + (cam == null) + " PreviewSurfaceRdy:" + PreviewSurfaceRdy + " cameraIsOpen:" + (cam != null && cam.isCameraOpen()));
+        if (cam == null)
+            switchCamera();   // B3: it starts the camera itself once loaded; no call on a null camera below
         if (!PreviewSurfaceRdy)
             changePreviewPostProcessing();
-        else if (PreviewSurfaceRdy && !camera.isCameraOpen()) {
+        else if (cam != null && !cam.isCameraOpen()) {
             Log.d(TAG, "startCameraAsync");
             CameraThreadHandler.startCameraAsync();
         }
@@ -204,7 +207,8 @@ public class CameraApiManager<C extends CameraWrapperInterface> implements Previ
     public void onPreviewAvailable(SurfaceTexture surface, int width, int height) {
         Log.d(TAG,"onPreviewAvailable");
         PreviewSurfaceRdy = true;
-        if (camera != null && !camera.isCameraOpen())
+        C cam = camera;
+        if (cam != null && !cam.isCameraOpen())
             CameraThreadHandler.startCameraAsync();
         else
             CameraThreadHandler.initCameraAsync();

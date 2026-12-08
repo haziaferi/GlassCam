@@ -95,6 +95,8 @@ public class RawImageCapture extends StillImageCapture {
             else { // use android dngCreator
                 task = process_rawSensor(image, file, result);
             }
+            // D8: the save task keeps the Image; the burst waits for a free buffer (awaitFreeImage)
+            task = holdingImage(task);
         }
         image = null;
     }

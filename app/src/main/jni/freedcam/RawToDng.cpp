@@ -112,11 +112,12 @@ extern "C"
 
         LOGD(" writer->rawsize : %d", writer->rawSize);
     }
-    JNIEXPORT void JNICALL Java_glasscam_jni_RawToDng_WriteDNG(JNIEnv *env, jobject thiz,jobject javaHandler)
+    JNIEXPORT jboolean JNICALL Java_glasscam_jni_RawToDng_WriteDNG(JNIEnv *env, jobject thiz,jobject javaHandler)
     {
         DngWriter* writer = (DngWriter*)env->GetDirectBufferAddress(javaHandler);
-        writer->WriteDNG();
+        bool written = writer->WriteDNG();
         writer->clear();
+        return written ? JNI_TRUE : JNI_FALSE;
     }
 
     JNIEXPORT void JNICALL Java_glasscam_jni_RawToDng_SetModelAndMake(JNIEnv *env, jobject thiz, jstring model, jstring make,jobject javaHandler)

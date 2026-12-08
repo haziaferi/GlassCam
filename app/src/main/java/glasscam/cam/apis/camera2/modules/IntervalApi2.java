@@ -157,12 +157,19 @@ public class IntervalApi2 extends PictureModuleApi2 implements I_PreviewWrapper,
 
     @Override
     public void IntervalCaptureIsDone() {
-
+        // the run ended on its own: the next shutter press starts a new one instead of "stopping"
+        module_isWorking = false;
     }
 
     @Override
     public void internalFireOnWorkDone(BaseHolder file) {
         super.internalFireOnWorkDone(file);
         intervalHandler.notifyImageCaptured();
+    }
+
+    @Override
+    public void internalFireOnWorkFailed() {
+        super.internalFireOnWorkFailed();
+        intervalHandler.notifyImageCaptured();   // B1/F2: a failed save ends the wait now, not at the timeout
     }
 }

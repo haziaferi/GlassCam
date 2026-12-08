@@ -23,7 +23,7 @@ public class CameraThreadHandler extends Handler {
     public static final int MSG_RESTART_PREVIEW = 17;
     public static final int MSG_SET_ASPECTRATIO = 1337;
 
-    private static CameraThreadHandler cameraThreadHandler;
+    private static volatile CameraThreadHandler cameraThreadHandler;
 
     public static void initCameraAsync()
     {
@@ -73,9 +73,26 @@ public class CameraThreadHandler extends Handler {
             cameraThreadHandler.restartPreview();
     }
 
-    public static void close()
+    /**
+     * Drops the shared handler, but only if it is still the one this owner created (B2). The secure
+     * (lock-screen) activity and the main one each create a handler; whichever is destroyed second
+     * used to null the other's live handler, and every camera message after that was silently lost.
+     */
+    public static synchronized void close(CameraThreadHandler owner)
     {
-        cameraThreadHandler = null;
+        if (cameraThreadHandler == owner)
+            cameraThreadHandler = null;
+    }
+
+    /**
+     * Makes {@code owner} the shared handler again. The activity in front calls this on resume: when
+     * the secure activity was created over the main one and then destroyed, the main one's handler
+     * (still alive, with its own camera) has to take the slot back (B2).
+     */
+    public static synchronized void install(CameraThreadHandler owner)
+    {
+        if (owner != null)
+            cameraThreadHandler = owner;
     }
 
     public static void setCameraInterface(CameraInterface cameraInterface)
@@ -133,7 +150,9 @@ public class CameraThreadHandler extends Handler {
     public CameraThreadHandler(Looper looper)
     {
         super(looper);
-        cameraThreadHandler = this;
+        synchronized (CameraThreadHandler.class) {
+            cameraThreadHandler = this;
+        }
     }
 
     public Looper getCameraLooper()

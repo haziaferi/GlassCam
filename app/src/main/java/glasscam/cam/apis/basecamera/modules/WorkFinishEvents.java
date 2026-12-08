@@ -21,4 +21,10 @@ public interface WorkFinishEvents {
 
     void internalFireOnWorkDone(BaseHolder file);
 
+    /**
+     * F2: a save ended without a file (refused, failed, or its half-written entry deleted). It is not
+     * reported as a capture; modules that wait for saves (a burst, the interval loop) still move on.
+     */
+    default void internalFireOnWorkFailed() { }
+
 }
