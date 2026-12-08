@@ -20,6 +20,7 @@
 package glasscam.cam;
 
 
+import android.app.KeyguardManager;
 import android.os.Bundle;
 import android.view.KeyEvent;
 
@@ -159,6 +160,33 @@ public class ActivityGlassCamMain extends ActivityAbstract
         cameraApiManager.destroy();
         getLifecycle().removeObserver(locationManager);
         getLifecycle().removeObserver(orientationManager);
+    }
+
+    /**
+     * I5: started from the lock screen and the device is still locked. While this holds, the
+     * camera page is the only page (no settings drawer, no gallery) and the gallery cell shows
+     * only this session's captures; the gear and the gallery ask the keyguard to unlock first.
+     */
+    public boolean isLockedSecureCamera() {
+        if (mSecureCamera == null || !mSecureCamera.isSecureCamera())
+            return false;
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        return keyguard != null && keyguard.isKeyguardLocked();
+    }
+
+    /** Runs {@code then} once the keyguard is gone: at once when it already is, never if the user backs out. */
+    public void runUnlocked(Runnable then) {
+        if (!isLockedSecureCamera()) {
+            then.run();
+            return;
+        }
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+            @Override
+            public void onDismissSucceeded() {
+                then.run();
+            }
+        });
     }
 
     @Override

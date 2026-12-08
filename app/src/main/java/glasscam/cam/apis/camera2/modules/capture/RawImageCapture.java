@@ -37,6 +37,12 @@ public class RawImageCapture extends StillImageCapture {
         super(size, format, setToPreview, moduleInterface,file_ending,max_images);
     }
 
+    /** The DNG's exposure, ISO, neutral and noise come from the result: pair by timestamp (ST9). */
+    @Override
+    protected boolean pairsResultByTimestamp() {
+        return true;
+    }
+
     @Override
     protected void createTask() {
         if (image == null || result == null)
@@ -45,7 +51,14 @@ public class RawImageCapture extends StillImageCapture {
         //Log.d(TAG, "save dng");
         if(image.getFormat() == ImageFormat.RAW10) {
             Log.d(TAG, "save 10bit dng");
-            task = process_rawWithDngConverter(image, DngProfile.Mipi, file,result,characteristics,image.getWidth(),image.getHeight(),moduleInterface,customMatrix,orientation,externalSD,toneMapProfile);
+            // Copy the plane, whole rows at its own stride, then close the Image. Until 4.3.105 the
+            // Image went to the save task and was closed right here, so the save read a closed
+            // Image (IllegalStateException); the native writer derives the stride as length/height.
+            Image.Plane plane = image.getPlanes()[0];
+            ByteBuffer buffer = plane.getBuffer();
+            byte[] bytes = new byte[plane.getRowStride() * image.getHeight()];
+            buffer.get(bytes, 0, Math.min(buffer.remaining(), bytes.length));
+            task = process_rawWithDngConverter(bytes, DngProfile.Mipi, file,result,characteristics,image.getWidth(),image.getHeight(),moduleInterface,customMatrix,orientation,externalSD,toneMapProfile);
             image.close();
         }
         else if(image.getFormat() == ImageFormat.RAW_SENSOR) {

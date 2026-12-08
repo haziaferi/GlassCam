@@ -4,6 +4,8 @@
 
 #include <string.h>
 #include <math.h>
+#include <unistd.h>
+#include <vector>
 #include "DngWriter.h"
 #include "TiffSetup.h"
 #include "lj92.h"
@@ -380,27 +382,36 @@ void DngWriter::writeExifIfd(TIFF *tif) {
 //process mipi10bit to 16bit 10bit values stored
 void DngWriter::processTight(TIFF *tif) {
     LOGD("IN SXXXXl0");
-    int i, j, row, col, b;
+    int i, j, row, col;
+    size_t b;
     unsigned char *buffer, *dp;
-    unsigned short pixel[dngProfile->rawwidht]; // array holds 16 bits per pixel
+    // ST9: rounded up to whole groups of 4 (the loop writes 4 a step) and padded by one group of
+    // input, so a width that is not a multiple of 4 no longer writes past the scanline on the stack
+    std::vector<unsigned short> pixel(((dngProfile->rawwidht + 3) / 4) * 4, 0);
 
     LOGD("buffer set");
     j=0;
     if(dngProfile->rowSize == 0)
         dngProfile->rowSize =  -(-5 * dngProfile->rawwidht >> 5) << 3;
-    buffer =(unsigned char *)malloc(dngProfile->rowSize);
-    memset( buffer, 0, dngProfile->rowSize);
+    const size_t needed = (size_t)dngProfile->rowSize * dngProfile->rawheight;
+    if (rawSize <= 0 || needed > (size_t)rawSize) {
+        LOGD("processTight: %ld bytes hold no %d rows of %d", rawSize, dngProfile->rawheight, dngProfile->rowSize);
+        return;
+    }
+    const size_t groupBytes = (pixel.size() / 4) * 5;
+    const size_t bufSize = (size_t)dngProfile->rowSize > groupBytes ? (size_t)dngProfile->rowSize : groupBytes;
+    buffer =(unsigned char *)calloc(bufSize, 1);
     if (buffer == NULL)
     {
-        LOGD("allocating buffer failed try again");
-        buffer =(unsigned char *)malloc(dngProfile->rowSize);
+        LOGD("allocating buffer failed");
+        return;
     }
     LOGD("rowsize:%i", dngProfile->rowSize);
 
     for (row=0; row < dngProfile->rawheight; row ++)
     {
         i = 0;
-        for(b = row * dngProfile->rowSize; b < row * dngProfile->rowSize + dngProfile->rowSize; b++)
+        for(b = (size_t)row * dngProfile->rowSize; b < (size_t)row * dngProfile->rowSize + dngProfile->rowSize; b++)
             buffer[i++] = bayerBytes[b];
         for (dp=buffer, col = 0; col < dngProfile->rawwidht; dp+=5, col+= 4)
         {
@@ -410,7 +421,7 @@ void DngWriter::processTight(TIFF *tif) {
             }
         }
 
-        if (TIFFWriteScanline(tif, pixel, row, 0) != 1) {
+        if (TIFFWriteScanline(tif, pixel.data(), row, 0) != 1) {
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -425,101 +436,112 @@ void DngWriter::processTight(TIFF *tif) {
 }
 
 //shift 10bit mipi into 10bit readable raw data
+// ST9: rows are read at the data's own stride and written at the packed one, bounded on both
+// sides. Until 4.3.105 the output was sized from a stride computed from the width while the loop
+// ran over the whole input, so any profile whose real stride was wider (2592x1944 in a 6430720
+// byte file: 3308 against 3240) wrote up to ~320 KB past the output buffer.
 void DngWriter::process10tight(TIFF *tif) {
-    unsigned char *ar = bayerBytes;
-    int bytesToSkip = 0;
-    int realrowsize;
-    int shouldberowsize;
-    unsigned char* out;
-    LOGD("writer-RowSize: %d  rawheight:%d ,rawwidht: %d", rawSize, dngProfile->rawheight,
-         dngProfile->rawwidht);
-
-    realrowsize = -(-5 * dngProfile->rawwidht >> 5) << 3;
-    shouldberowsize = realrowsize;
-    if (realrowsize % 5 > 0) {
-        shouldberowsize = dngProfile->rawwidht * 10 / 8;
-        bytesToSkip = realrowsize - shouldberowsize;
-    }
-    LOGD("realrow: %i shoudlbe: %i", realrowsize, shouldberowsize);
-    LOGD("width: %i height: %i", dngProfile->rawwidht, dngProfile->rawheight);
-    LOGD("bytesToSkip: %i", bytesToSkip);
-
-    int row = shouldberowsize;
-    out = new unsigned char[(size_t)shouldberowsize*dngProfile->rawheight];
-    if(out == NULL)
-    {
-        LOGD("failed to set buffer");
+    const unsigned char *ar = bayerBytes;
+    const int height = dngProfile->rawheight;
+    const int shouldberowsize = dngProfile->rawwidht * 10 / 8;
+    LOGD("writer-RowSize: %ld  rawheight:%d ,rawwidht: %d", rawSize, height, dngProfile->rawwidht);
+    if (ar == NULL || height <= 0 || shouldberowsize <= 0 || rawSize <= 0) {
+        LOGD("process10tight: nothing to write");
         return;
     }
-
-    int m = 0;
-    for(int i =0; i< rawSize; i+=5)
-    {
-        if(i == row)
-        {
-            row += shouldberowsize + bytesToSkip;
-            i+=bytesToSkip;
-        }
-
-        out[m++] = (ar[i]); // 00110001
-        out[m++] =  (ar[i+4] & 0b00000011 ) <<6 | (ar[i+1] & 0b11111100)>>2; // 01 001100
-        out[m++] = (ar[i+1]& 0b00000011 )<< 6 | (ar[i+4] & 0b00001100 ) <<2 | (ar[i +2] & 0b11110000 )>> 4;// 10 01 0011
-        out[m++] = (ar[i+2] & 0b00001111 ) << 4 | (ar[i+4] & 0b00110000 )>> 2| (ar[i+3]& 0b11000000)>>6; // 0011 11 00
-        out[m++] = (ar[i+3]& 0b00111111)<<2 | (ar[i+4]& 0b11000000)>>6;//110100 00
+    // the data's own stride (a few trailing bytes, fewer than one per row, are ignored)
+    const long stride = rawSize / height;
+    if (stride < shouldberowsize) {
+        LOGD("process10tight: %ld bytes hold no %d rows of %d", rawSize, height, shouldberowsize);
+        return;
     }
-    TIFFWriteRawStrip(tif, 0, out, (tmsize_t)dngProfile->rawheight*shouldberowsize);
+    LOGD("stride: %ld packed: %d", stride, shouldberowsize);
+
+    const size_t outSize = (size_t)shouldberowsize * height;
+    std::vector<unsigned char> out(outSize, 0);
+    const int groups = shouldberowsize / 5;
+    for (int r = 0; r < height; r++)
+    {
+        const unsigned char *src = ar + (size_t)r * stride;
+        unsigned char *dst = out.data() + (size_t)r * shouldberowsize;
+        for (int g = 0; g < groups; g++)
+        {
+            const unsigned char *s = src + g * 5;
+            unsigned char *d = dst + g * 5;
+            d[0] = (s[0]); // 00110001
+            d[1] = (s[4] & 0b00000011 ) <<6 | (s[1] & 0b11111100)>>2; // 01 001100
+            d[2] = (s[1] & 0b00000011 )<< 6 | (s[4] & 0b00001100 ) <<2 | (s[2] & 0b11110000 )>> 4;// 10 01 0011
+            d[3] = (s[2] & 0b00001111 ) << 4 | (s[4] & 0b00110000 )>> 2| (s[3]& 0b11000000)>>6; // 0011 11 00
+            d[4] = (s[3] & 0b00111111)<<2 | (s[4]& 0b11000000)>>6;//110100 00
+        }
+    }
+    TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize);
     LOGD("Finalizng DNG");
-    delete[] out;
 }
 
 void DngWriter::process12tight(TIFF *tif) {
-    unsigned char* ar = bayerBytes;
-    int bytesToSkip = 0;
-    LOGD("writer-RowSize: %d  rawheight:%d ,rawwidht: %d",  rawSize,dngProfile->rawheight, dngProfile->rawwidht);
-    int realrowsize = rawSize/dngProfile->rawheight;
-    int shouldberowsize = dngProfile->rawwidht*12/8;
-    LOGD("realrow: %i shoudlbe: %i", realrowsize, shouldberowsize);
-    if (realrowsize != shouldberowsize)
-        bytesToSkip = realrowsize - shouldberowsize;
-    LOGD("bytesToSkip: %i", bytesToSkip);
-    int row = shouldberowsize;
-    unsigned char* out = new unsigned char[(size_t)shouldberowsize*dngProfile->rawheight];
-    int m = 0;
-    for(int i =0; i< rawSize; i+=3)
-    {
-        if(i == row)
-        {
-            row += shouldberowsize +bytesToSkip;
-            i+=bytesToSkip;
-        }
-        out[m++] = (ar[i]); // 00110001
-        out[m++] = (ar[i+2] & 0b11110000 ) <<4 | (ar[i+1] & 0b11110000)>>4; // 01 001100
-        out[m++] = (ar[i+1]& 0b00001111 )<< 4 | (ar[i+2] & 0b00001111 ) >>4 ;// 10 01 0011
+    // ST9: row by row at the data's stride, bounded like process10tight. Until 4.3.105 the loop ran
+    // over the whole input (trailing bytes wrote past the output, a short stride made the skip
+    // negative), and the nibble shifts dropped P0's low 4 bits (an 8-bit result from 12-bit data).
+    const unsigned char* ar = bayerBytes;
+    const int height = dngProfile->rawheight;
+    const int shouldberowsize = dngProfile->rawwidht*12/8;
+    LOGD("writer-RowSize: %ld  rawheight:%d ,rawwidht: %d",  rawSize, height, dngProfile->rawwidht);
+    if (ar == NULL || height <= 0 || shouldberowsize <= 0 || rawSize <= 0) {
+        LOGD("process12tight: nothing to write");
+        return;
     }
-    TIFFWriteRawStrip(tif, 0, out, (tmsize_t)dngProfile->rawheight*shouldberowsize);
+    const long stride = rawSize / height;
+    if (stride < shouldberowsize) {
+        LOGD("process12tight: %ld bytes hold no %d rows of %d", rawSize, height, shouldberowsize);
+        return;
+    }
+    const size_t outSize = (size_t)shouldberowsize * height;
+    std::vector<unsigned char> out(outSize, 0);
+    const int groups = shouldberowsize / 3;
+    for (int r = 0; r < height; r++)
+    {
+        const unsigned char *src = ar + (size_t)r * stride;
+        unsigned char *dst = out.data() + (size_t)r * shouldberowsize;
+        for (int g = 0; g < groups; g++)
+        {
+            const unsigned char *s = src + g * 3;   // MIPI: P0[11:4], P1[11:4], P1[3:0]<<4 | P0[3:0]
+            unsigned char *d = dst + g * 3;         // TIFF: P0[11:4], P0[3:0]<<4 | P1[11:8], P1[7:0]
+            d[0] = s[0];
+            d[1] = (s[2] & 0x0F) << 4 | s[1] >> 4;
+            d[2] = (s[1] & 0x0F) << 4 | s[2] >> 4;
+        }
+    }
+    TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize);
     LOGD("Finalizng DNG");
-    delete[] out;
 }
 
 void DngWriter::processLoose(TIFF *tif) {
-    int i, row, col, b;
+    int i, row, col;
+    size_t b;
     unsigned char *buffer, *dp;
-    unsigned short pixel[dngProfile->rawwidht]; // array holds 16 bits per pixel
+    // ST9: rounded up to whole groups of 6 (the loop writes 6 a step), so a width that is not a
+    // multiple of 6 (4208: 2 over) no longer writes past the scanline on the stack
+    std::vector<unsigned short> pixel(((dngProfile->rawwidht + 5) / 6) * 6, 0);
 
-    uint64 colorchannel;
+    uint64 colorchannel = 0;
 
     dngProfile->rowSize= (dngProfile->rawwidht+5)/6 << 3;
-    buffer =(unsigned char *)malloc(dngProfile->rowSize);
-    memset( buffer, 0, dngProfile->rowSize);
+    const size_t needed = (size_t)dngProfile->rowSize * dngProfile->rawheight;
+    if (rawSize <= 0 || needed > (size_t)rawSize) {
+        LOGD("processLoose: %ld bytes hold no %d rows of %d", rawSize, dngProfile->rawheight, dngProfile->rowSize);
+        return;
+    }
+    buffer =(unsigned char *)calloc(dngProfile->rowSize, 1);
     if (buffer == NULL)
     {
-        LOGD("allocating buffer failed try again");
-        buffer =(unsigned char *)malloc(dngProfile->rowSize);
+        LOGD("allocating buffer failed");
+        return;
     }
     for (row=0; row < dngProfile->rawheight; row ++)
     {
         i = 0;
-        for(b = row * dngProfile->rowSize; b < (row * dngProfile->rowSize) + dngProfile->rowSize; b++)
+        for(b = (size_t)row * dngProfile->rowSize; b < ((size_t)row * dngProfile->rowSize) + dngProfile->rowSize; b++)
             buffer[i++] = bayerBytes[b];
         /*
          * get 5 bytes from buffer and move first 4bytes to 16bit
@@ -539,7 +561,7 @@ void DngWriter::processLoose(TIFF *tif) {
             }
 
         }
-        if (TIFFWriteScanline (tif, pixel, row, 0) != 1) {
+        if (TIFFWriteScanline (tif, pixel.data(), row, 0) != 1) {
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -611,27 +633,36 @@ void DngWriter::process16ToLossless(TIFF *tiff) {
 
 void DngWriter::processSXXX16crop(TIFF *tif) {
     LOGD("processSXXX16crop");
-    int j, row, col, j2;
-    unsigned short pixel[crop_width];
+    int row, col;
     unsigned short low, high;
-    int w_diff = dngProfile->rawwidht - crop_width;
-    int h_diff = dngProfile->rawheight - crop_height;
-    int offset_x = w_diff/2;
-    int offset_y = h_diff/2;
+    // ST9: a crop larger than the frame is refused, and exactly crop_width x crop_height pixels are
+    // read. Until 4.3.105 the loops ran to raw - offset, one column past the stack scanline when the
+    // width difference was odd, and out of bounds when the crop was larger than the frame.
+    if (crop_width <= 0 || crop_height <= 0
+            || crop_width > dngProfile->rawwidht || crop_height > dngProfile->rawheight) {
+        LOGD("crop %i x %i does not fit %i x %i", crop_width, crop_height, dngProfile->rawwidht, dngProfile->rawheight);
+        return;
+    }
+    const size_t needed = (size_t)dngProfile->rawwidht * dngProfile->rawheight * 2;
+    if (rawSize <= 0 || needed > (size_t)rawSize) {
+        LOGD("processSXXX16crop: %ld bytes hold no %i x %i frame", rawSize, dngProfile->rawwidht, dngProfile->rawheight);
+        return;
+    }
+    std::vector<unsigned short> pixel(crop_width, 0);
+    // even offsets keep the CFA phase
+    int offset_x = ((dngProfile->rawwidht - crop_width) / 2) & ~1;
+    int offset_y = ((dngProfile->rawheight - crop_height) / 2) & ~1;
     LOGD("crop w: %i h: %i offset x: %i y: %i" ,crop_width,crop_height, offset_x,offset_y);
-    j=0;
-    j2 = 0;
-    for (row=offset_y; row < dngProfile->rawheight-offset_y; row++)
+    for (row = 0; row < crop_height; row++)
     {
-        j=0;
-        for (col = offset_x; col < dngProfile->rawwidht - offset_x; col++)
+        for (col = 0; col < crop_width; col++)
         { // iterate over pixel columns
-            int pos = (dngProfile->rawwidht * row + col)*2;
+            size_t pos = ((size_t)dngProfile->rawwidht * (row + offset_y) + col + offset_x)*2;
             low = bayerBytes[pos];
             high =   bayerBytes[pos+1];
-            pixel[j++] =  high << 8 |low;
+            pixel[col] =  high << 8 |low;
         }
-        if (TIFFWriteScanline (tif, pixel, j2++, 0) != 1) {
+        if (TIFFWriteScanline (tif, pixel.data(), row, 0) != 1) {
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -838,6 +869,18 @@ void DngWriter::process16to12(TIFF *tif) {
 void DngWriter::writeRawStuff(TIFF *tif) {
     //**********************************************************************************
 
+    // ST9: the 16-bit unpackers read width x height x 2 bytes; refuse input that is shorter
+    const bool sixteenBitInput = compression == COMPRESSION_JPEG
+            || dngProfile->rawType == RAW_16BIT_TO_10BIT
+            || dngProfile->rawType == RAW_16BIT_TO_12BIT
+            || dngProfile->rawType == RAW_16BIT
+            || dngProfile->rawType == QUADBAYER_16BIT;
+    if (sixteenBitInput && (rawSize <= 0
+            || (size_t)dngProfile->rawwidht * dngProfile->rawheight * 2 > (size_t)rawSize)) {
+        LOGD("%ld bytes hold no %i x %i 16-bit frame", rawSize, dngProfile->rawwidht, dngProfile->rawheight);
+        return;
+    }
+
     if (compression == COMPRESSION_JPEG)
     {
         process16ToLossless(tif);
@@ -926,6 +969,20 @@ void DngWriter::WriteDNG() {
     }
     else
         tif = openfTIFF(fileSavePath);
+
+    // ST9: a file that did not open is not written into (TIFFSetField on NULL crashed the save
+    // thread); the fd handed over by Java is closed here, as TIFFClose would have
+    if (tif == NULL) {
+        LOGD("no TIFF to write into");
+        if (hasFileDes && fileDes >= 0)
+            close(fileDes);
+        return;
+    }
+    if (bayerBytes == NULL || dngProfile == NULL) {
+        LOGD("no bayer data or profile");
+        TIFFClose(tif);
+        return;
+    }
 
     LOGD("writeIfd0");
     writeIfd0(tif);

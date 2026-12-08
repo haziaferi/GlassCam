@@ -151,9 +151,16 @@ public class SecureCamera {
         }
         Intent intent = getActivity().getIntent();
         String action = intent.getAction();
+        // I5: only the system's secure actions start the lock-screen camera. The boolean extra
+        // SECURE_CAMERA_EXTRA counted too until 4.3.105, so any app could show GlassCam over the
+        // lock screen through the exported launcher activity.
         fIsSecureCamera = MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE.equals(action)
-                || MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(action)
-                || intent.getBooleanExtra(SECURE_CAMERA_EXTRA, false);
+                || MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(action);
+    }
+
+    /** True when started by a secure (lock-screen) camera action. */
+    public boolean isSecureCamera() {
+        return fIsSecureCamera;
     }
 
     private Activity getActivity() {

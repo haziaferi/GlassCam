@@ -4,6 +4,7 @@
 
 #include <jni.h>
 #include <stdlib.h>
+#include <vector>
 #include <android/log.h>
 #include "../tiff/libtiff/tiffio.h"
 #include "TiffSetup.h"
@@ -15,212 +16,175 @@ extern "C"
     JNIEXPORT void JNICALL Java_glasscam_jni_DngStack_startStack(JNIEnv *env, jobject thiz, jobjectArray filesToStack, jstring outputfile);
 }
 
-
-
-//move in pointer values to different mem region that it not get cleared on TIFFClose(tif);
-void moveToMem(float * in, float *out, int count)
+// Copies a counted float tag; false (and `out` untouched) when the tag is absent or shorter than
+// `count`. Until 4.3.105 a missing tag left the previous tag's pointer in place, and nine floats
+// were read from AsShotNeutral's three-float buffer.
+static bool getFloats(TIFF *tif, ttag_t tag, float *out, int count)
 {
-    for (int i = 0; i < count; ++i) {
-        out[i] = in[i];
+    uint16_t n = 0;
+    float *p = NULL;
+    if (TIFFGetField(tif, tag, &n, &p) != 1 || p == NULL || n < count)
+        return false;
+    for (int i = 0; i < count; ++i)
+        out[i] = p[i];
+    return true;
+}
+
+// Decodes one strip of 10-bit packed or 16-bit little-endian samples into `out` as 16-bit
+// little-endian pairs, never past `outSize` (ST9). The first frame is stored, later frames are
+// averaged with what is there (the existing merge rule).
+static void decodeStrip(const unsigned char *in, tmsize_t inLen, int bitdeep,
+                        unsigned char *out, size_t outSize, size_t &outputcount, bool first)
+{
+    auto put = [&](unsigned int px) {
+        if (outputcount + 2 > outSize)
+            return;
+        if (!first)
+            px = (px + (unsigned int)(out[outputcount] | out[outputcount + 1] << 8)) / 2;
+        out[outputcount++] = px & 0xff;
+        out[outputcount++] = (px >> 8) & 0xff;
+    };
+    if (bitdeep == 10) {
+        for (tmsize_t i = 0; i + 5 <= inLen; i += 5) {
+            put(in[i] << 2 | (in[i + 1] & 0b11000000) >> 6);                 // 11111111 11
+            put((in[i + 1] & 0b00111111) << 4 | (in[i + 2] & 0b11110000) >> 4); // 222222 2222
+            put((in[i + 2] & 0b00001111) << 6 | (in[i + 3] & 0b11111100) >> 2); // 3333 333333
+            put((in[i + 3] & 0b00000011) << 8 | in[i + 4]);                  // 44 44444444
+        }
+    } else {
+        for (tmsize_t i = 0; i + 2 <= inLen; i += 2)
+            put(in[i] | in[i + 1] << 8);
     }
 }
 
-
-JNIEXPORT void JNICALL Java_glasscam_jni_DngStack_startStack(JNIEnv *env, jobject thiz, jobjectArray filesToStack, jstring outputfile)
+// Reads every strip of one frame. Until 4.3.105 the strip index was taken for the row index: a
+// GlassCam DNG holds one whole-image strip, so each "row" decoded the whole image again and wrote
+// (height-1) images past the end of the output buffer.
+static bool readFrame(TIFF *tif, int bitdeep, unsigned char *out, size_t outSize, bool first)
 {
-    int stringCount = (*env).GetArrayLength(filesToStack);
-    int width,height, outputcount;
-    const char * files[stringCount];
-    const char * outfile =(*env).GetStringUTFChars( outputfile, NULL);
-    unsigned short tmpPixel, bitdeep,bitdeeptemp;
-    unsigned char * rawOutputData;
-    unsigned char* cfa= new unsigned char[4];
-    unsigned char* cfatmp= new unsigned char[4];
-    float* cmat1 = new float[9];
-    float * cmat2 = new float[9];
-    float * neutMat = new float[3];
-    float * fmat1= new float[9];
-    float * fmat2= new float[9];
-    float * calib1= new float[9];
-    float * calib2= new float[9];
-    double *noisemat  = new double[6];
-    float *blackleveltmp;
-    short blacklevel;
-    float * tmpmat = new float[9];
-    double * tmpdouble = new double[6];
-    uint32_t * whitelvl;
-    uint32_t white;
-    uint16_t n = 0; // count out-parameter of the passcount tags
-
-    //short * whitelvltmp;
-    //short whitelvl;
-    unsigned char * inbuf;
-    /*unsigned char * opcodetmp;
-    unsigned char * opcode2;
-    unsigned char * opcode3;*/
-    LOGD("FilesToReadCount: %i", stringCount);
-    for (int i=0; i<stringCount; i++) {
-        jstring string = (jstring) (*env).GetObjectArrayElement(filesToStack, i);
-        files[i] = (*env).GetStringUTFChars( string, NULL);
+    tmsize_t stripSize = TIFFStripSize(tif);
+    if (stripSize <= 0)
+        return false;
+    std::vector<unsigned char> inbuf((size_t)stripSize);
+    size_t outputcount = 0;
+    tstrip_t strips = TIFFNumberOfStrips(tif);
+    for (tstrip_t s = 0; s < strips; s++) {
+        tmsize_t n = TIFFReadRawStrip(tif, s, inbuf.data(), stripSize);
+        if (n < 0)
+            return false;
+        decodeStrip(inbuf.data(), n, bitdeep, out, outSize, outputcount, first);
     }
+    return true;
+}
 
+// A frame the stacker can read: untiled, uncompressed, 10- or 16-bit, of the first frame's size.
+static bool frameShape(TIFF *tif, uint32_t &width, uint32_t &height, int &bitdeep)
+{
+    uint16_t bits = 0, compression = COMPRESSION_NONE;
+    if (TIFFIsTiled(tif)
+            || TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width) != 1
+            || TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height) != 1
+            || TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bits) != 1)
+        return false;
+    TIFFGetField(tif, TIFFTAG_COMPRESSION, &compression);
+    if (compression != COMPRESSION_NONE || (bits != 10 && bits != 16) || width == 0 || height == 0)
+        return false;
+    bitdeep = bits;
+    return true;
+}
 
+static void stack(const std::vector<const char *> &files, const char *outfile)
+{
+    if (files.empty() || outfile == NULL)
+        return;
     installTiffSetup();
-    TIFF *tif=TIFFOpen(files[0], "rw");
-    //read needed dng tags
-    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
-    LOGD("GetWidth");
-    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
-    LOGD("GetHeight");
-    TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bitdeeptemp);
-    LOGD("GetBitDeep");
-    bitdeep = bitdeeptemp;
-    TIFFGetField(tif, TIFFTAG_COLORMATRIX1, &n, &tmpmat);
-    LOGD("cc1");
-    moveToMem(tmpmat, cmat1,9);
-    TIFFGetField(tif, TIFFTAG_COLORMATRIX2, &n, &tmpmat);
-    LOGD("cc2");
-    moveToMem(tmpmat, cmat2,9);
-    TIFFGetField(tif, TIFFTAG_ASSHOTNEUTRAL, &n, &tmpmat);
-    LOGD("neutral");
-    moveToMem(tmpmat, neutMat,3);
-    TIFFGetField(tif, TIFFTAG_FORWARDMATRIX1, &n, &tmpmat);
-    moveToMem(tmpmat, fmat1,9);
-    TIFFGetField(tif, TIFFTAG_FORWARDMATRIX2, &n, &tmpmat);
-    moveToMem(tmpmat, fmat2,9);
-    TIFFGetField(tif, TIFFTAG_CAMERACALIBRATION1, &n, &tmpmat);
-    moveToMem(tmpmat, calib1,9);
-    TIFFGetField(tif, TIFFTAG_CAMERACALIBRATION2, &n, &tmpmat);
-    moveToMem(tmpmat, calib2,9);
-    TIFFGetField(tif, TIFFTAG_NOISEPROFILE, &n, &tmpdouble);
-    for (int i = 0; i < 6; ++i) {
-        noisemat[i] = tmpdouble[i];
+    TIFF *tif = TIFFOpen(files[0], "r");
+    if (tif == NULL) {
+        LOGD("cannot open %s", files[0]);
+        return;
     }
-    TIFFGetField(tif, TIFFTAG_CFAPATTERN, &n, &cfatmp);
-    for (int i = 0; i < 4; ++i) {
-        cfa[i] = cfatmp[i];
+    uint32_t width = 0, height = 0;
+    int bitdeep = 0;
+    if (!frameShape(tif, width, height, bitdeep)) {
+        LOGD("first frame is not a 10/16-bit uncompressed strip DNG");
+        TIFFClose(tif);
+        return;
     }
-    LOGD("cfa pattern %c%c&c&c", cfa[0],cfa[1],cfa[2],cfa[3]);
 
-    TIFFGetField(tif, TIFFTAG_WHITELEVEL, &n, &whitelvl);
-    LOGD("whitelvl:%i" , whitelvl[0]);
-    white = whitelvl[0];
-    LOGD("whitelvl:%i" , white);
-    //whitelvl = whitelvltmp[0];
-    TIFFGetField(tif, TIFFTAG_BLACKLEVEL, &n, &blackleveltmp);
-    /*TIFFGetField(tif, TIFFTAG_OPCODELIST2, &opcodetmp);
-    opcode2 = opcodetmp;
-    TIFFGetField(tif, TIFFTAG_OPCODELIST3, &opcodetmp);
-    opcode3 = opcodetmp;*/
-    blacklevel = blackleveltmp[0];
+    float cmat1[9], cmat2[9], neutMat[3], fmat1[9], fmat2[9];
+    bool hasCmat1 = getFloats(tif, TIFFTAG_COLORMATRIX1, cmat1, 9);
+    bool hasCmat2 = getFloats(tif, TIFFTAG_COLORMATRIX2, cmat2, 9);
+    bool hasNeutral = getFloats(tif, TIFFTAG_ASSHOTNEUTRAL, neutMat, 3);
+    bool hasFmat1 = getFloats(tif, TIFFTAG_FORWARDMATRIX1, fmat1, 9);
+    bool hasFmat2 = getFloats(tif, TIFFTAG_FORWARDMATRIX2, fmat2, 9);
+    double noisemat[6];
+    bool hasNoise = false;
+    {
+        uint16_t n = 0;
+        double *p = NULL;
+        if (TIFFGetField(tif, TIFFTAG_NOISEPROFILE, &n, &p) == 1 && p != NULL && n >= 6) {
+            for (int i = 0; i < 6; ++i) noisemat[i] = p[i];
+            hasNoise = true;
+        }
+    }
+    unsigned char cfa[4] = {0, 1, 1, 2};
+    {
+        uint16_t n = 0;
+        unsigned char *p = NULL;
+        if (TIFFGetField(tif, TIFFTAG_CFAPATTERN, &n, &p) == 1 && p != NULL && n >= 4)
+            for (int i = 0; i < 4; ++i) cfa[i] = p[i];
+    }
+    uint32_t white = (1u << bitdeep) - 1;
+    {
+        uint16_t n = 0;
+        uint32_t *p = NULL;
+        if (TIFFGetField(tif, TIFFTAG_WHITELEVEL, &n, &p) == 1 && p != NULL && n >= 1)
+            white = p[0];
+    }
+    float blacklevel = 0;
+    {
+        uint16_t n = 0;
+        float *p = NULL;
+        if (TIFFGetField(tif, TIFFTAG_BLACKLEVEL, &n, &p) == 1 && p != NULL && n >= 1)
+            blacklevel = p[0];
+    }
+    LOGD("stack %ux%u, %i bit, white %u", width, height, bitdeep, white);
 
     // 16-bit samples: 2 bytes each, sized in size_t (width*height*16 overflowed an int above ~134 MP)
-    rawOutputData = new unsigned char[(size_t)width*height*2];
-
-    int scanlinesize = TIFFStripSize(tif);
-    inbuf = (unsigned char*)_TIFFmalloc(scanlinesize);
-    outputcount = 0;
-    for (int row = 0; row < height; row++)
-    {
-        TIFFReadRawStrip(tif,row, inbuf, scanlinesize);
-        if(bitdeep == 10)
-        {
-            for (int i = 0; i < scanlinesize; i+=5) {
-                tmpPixel = (inbuf[i] << 2 | (inbuf[i+1] & 0b11000000) >> 6); //11111111 11
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = ((inbuf[i+1] & 0b00111111 ) << 4 | (inbuf[i+2] & 0b11110000) >> 4); // 222222 2222
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = ((inbuf[i+2]& 0b00001111 ) << 6 | (inbuf[i+3] & 0b11111100) >> 2); // 3333 333333
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = ((inbuf[i+3]& 0b00000011 ) << 8 | inbuf[i+4]); // 44 44444444
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-            }
-        }
-        else if(bitdeep == 16)
-        {
-            for (int i = 0; i < scanlinesize; i+=8) {
-                tmpPixel = (inbuf[i] | inbuf[i+1]<<8);
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = (inbuf[i+2] | inbuf[i+3]<<8);
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = (inbuf[i+4] | inbuf[i+5]<<8);
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-
-                tmpPixel = (inbuf[i+6] | inbuf[i+7]<<8);
-                rawOutputData[outputcount++] = tmpPixel & 0xff;
-                rawOutputData[outputcount++] = tmpPixel >>8;
-            }
-        }
-    }
+    const size_t outSize = (size_t)width * height * 2;
+    std::vector<unsigned char> rawOutputData(outSize, 0);
+    bool ok = readFrame(tif, bitdeep, rawOutputData.data(), outSize, true);
     TIFFClose(tif);
+    if (!ok) {
+        LOGD("cannot read %s", files[0]);
+        return;
+    }
 
     //read left dngs and merge them
-    for (int i = 1; i < stringCount; ++i) {
-        TIFF *tif=TIFFOpen(files[i], "rw");
-        TIFFGetField(tif, TIFFTAG_BITSPERSAMPLE, &bitdeeptemp);
-        bitdeep = bitdeeptemp;
-        outputcount = 0;
-        for (int row = 0; row < height; row++)
-        {
-            TIFFReadRawStrip(tif,row, inbuf, scanlinesize);
-            if(bitdeep == 10)
-            {
-                for (int i = 0; i < scanlinesize; i+=5) {
-                    tmpPixel = (((inbuf[i] << 2 | (inbuf[i+1] & 0b11000000) >> 6)) + (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2; //11111111 11
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = ((((inbuf[i+1] & 0b00111111 ) << 4 | (inbuf[i+2] & 0b11110000) >> 4)) + (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2; // 222222 2222
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = ((((inbuf[i+2]& 0b00001111 )  | (inbuf[i+3] & 0b11111100) >> 2)) + (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2; // 3333 333333
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = ((((inbuf[i+3]& 0b00000011 ) << 8 | inbuf[i+4])) + (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2; // 44 44444444
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-                }
-            }
-            else if(bitdeep == 16)
-            {
-                for (int i = 0; i < scanlinesize; i+=8) {
-                    tmpPixel = (((inbuf[i] | inbuf[i+1]<<8))+ (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2;
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = (((inbuf[i+2] | inbuf[i+3]<<8))+ (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2;
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = (((inbuf[i+4] | inbuf[i+5]<<8))+ (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2;
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-
-                    tmpPixel = (((inbuf[i+6] | inbuf[i+7]<<8))+ (rawOutputData[outputcount] | rawOutputData[outputcount+1]<<8))/2;
-                    rawOutputData[outputcount++] = tmpPixel & 0xff;
-                    rawOutputData[outputcount++] = tmpPixel >>8;
-                }
-            }
+    for (size_t i = 1; i < files.size(); ++i) {
+        TIFF *next = TIFFOpen(files[i], "r");
+        if (next == NULL) {
+            LOGD("skip %s: cannot open", files[i]);
+            continue;
         }
-        TIFFClose(tif);
+        uint32_t w = 0, h = 0;
+        int bits = 0;
+        if (!frameShape(next, w, h, bits) || w != width || h != height) {
+            LOGD("skip %s: not the first frame's shape", files[i]);
+            TIFFClose(next);
+            continue;
+        }
+        if (!readFrame(next, bits, rawOutputData.data(), outSize, false))
+            LOGD("skip %s: read failed", files[i]);
+        TIFFClose(next);
     }
-    free(inbuf);
+
     //create stacked dng
-    tif=TIFFOpen(outfile, "w");
+    tif = TIFFOpen(outfile, "w");
+    if (tif == NULL) {
+        LOGD("cannot create %s", outfile);
+        return;
+    }
 
     TIFFSetField (tif, TIFFTAG_SUBFILETYPE, 0);
     TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
@@ -232,51 +196,67 @@ JNIEXPORT void JNICALL Java_glasscam_jni_DngStack_startStack(JNIEnv *env, jobjec
     TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
     TIFFSetField(tif, TIFFTAG_DNGVERSION, "\001\003\0\0");
     TIFFSetField(tif, TIFFTAG_DNGBACKWARDVERSION, "\001\001\0\0");
-    TIFFSetField(tif, TIFFTAG_COLORMATRIX1, 9, cmat1);
-    LOGD("colormatrix1");
-    TIFFSetField(tif, TIFFTAG_COLORMATRIX2, 9, cmat2);
-    TIFFSetField(tif, TIFFTAG_ASSHOTNEUTRAL, 3, neutMat);
-    LOGD("neutralMatrix");
-    if(fmat1 != NULL)
-        TIFFSetField(tif, TIFFTAG_FORWARDMATRIX1, 9,  fmat1);
-    if(fmat2 != NULL)
-        TIFFSetField(tif, TIFFTAG_FORWARDMATRIX2, 9,  fmat2);
+    if (hasCmat1)
+        TIFFSetField(tif, TIFFTAG_COLORMATRIX1, 9, cmat1);
+    if (hasCmat2)
+        TIFFSetField(tif, TIFFTAG_COLORMATRIX2, 9, cmat2);
+    if (hasNeutral)
+        TIFFSetField(tif, TIFFTAG_ASSHOTNEUTRAL, 3, neutMat);
+    if (hasFmat1)
+        TIFFSetField(tif, TIFFTAG_FORWARDMATRIX1, 9, fmat1);
+    if (hasFmat2)
+        TIFFSetField(tif, TIFFTAG_FORWARDMATRIX2, 9, fmat2);
     // CameraCalibration1/2 are not written, as in DngWriter (SPEC ST8)
-    if(noisemat != NULL)
-        TIFFSetField(tif, TIFFTAG_NOISEPROFILE, 6,  noisemat);
+    if (hasNoise)
+        TIFFSetField(tif, TIFFTAG_NOISEPROFILE, 6, noisemat);
     TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, 17);
     TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, 21);
 
     TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
 
     TIFFSetField (tif, TIFFTAG_CFAPATTERN, 4, cfa);
-    LOGD("whitelvl:%i" , white);
-    TIFFSetField (tif, TIFFTAG_WHITELEVEL,1, &white);
+    TIFFSetField (tif, TIFFTAG_WHITELEVEL, 1, &white);
 
     short CFARepeatPatternDim[] = { 2,2 };
     TIFFSetField (tif, TIFFTAG_CFAREPEATPATTERNDIM, CFARepeatPatternDim);
-    int bl = blacklevel;
-    float *blacklevelar = new float[4];
-    for (int i = 0; i < 4; ++i) {
-        blacklevelar[i] = bl;
-    }
+    float blacklevelar[4] = { blacklevel, blacklevel, blacklevel, blacklevel };
     TIFFSetField (tif, TIFFTAG_BLACKLEVEL, 4, blacklevelar);
-    LOGD("wrote blacklevel");
     TIFFSetField (tif, TIFFTAG_BLACKLEVELREPEATDIM, CFARepeatPatternDim);
 
-    //TODO find out why OPCODE cause ueof ex in ps
-    /*if(sizeof(opcode2)>0)
-        TIFFSetField(tif,TIFFTAG_OPCODELIST2, sizeof(opcode2), opcode2);
-    if(sizeof(opcode3)>0)
-        TIFFSetField(tif,TIFFTAG_OPCODELIST3, sizeof(opcode3), opcode3);*/
     TIFFCheckpointDirectory(tif);
-
-    TIFFWriteRawStrip(tif, 0, rawOutputData, (tmsize_t)width*height*2);
-
+    TIFFWriteRawStrip(tif, 0, rawOutputData.data(), (tmsize_t)outSize);
     TIFFRewriteDirectory(tif);
-
-    //TIFFWriteRawStrip(tif, 0, rawOutputData, width*height);
-
     TIFFClose(tif);
-    delete[] rawOutputData;
+}
+
+JNIEXPORT void JNICALL Java_glasscam_jni_DngStack_startStack(JNIEnv *env, jobject thiz, jobjectArray filesToStack, jstring outputfile)
+{
+    if (filesToStack == NULL || outputfile == NULL)
+        return;
+    jsize stringCount = env->GetArrayLength(filesToStack);
+    LOGD("FilesToReadCount: %i", (int)stringCount);
+    std::vector<jstring> strings;
+    std::vector<const char *> files;
+    for (jsize i = 0; i < stringCount; i++) {
+        jstring string = (jstring) env->GetObjectArrayElement(filesToStack, i);
+        if (string == NULL)
+            continue;
+        const char *chars = env->GetStringUTFChars(string, NULL);
+        if (chars == NULL) {
+            env->DeleteLocalRef(string);
+            continue;
+        }
+        strings.push_back(string);
+        files.push_back(chars);
+    }
+    const char *outfile = env->GetStringUTFChars(outputfile, NULL);
+
+    stack(files, outfile);
+
+    if (outfile != NULL)
+        env->ReleaseStringUTFChars(outputfile, outfile);
+    for (size_t i = 0; i < files.size(); i++) {
+        env->ReleaseStringUTFChars(strings[i], files[i]);
+        env->DeleteLocalRef(strings[i]);
+    }
 }

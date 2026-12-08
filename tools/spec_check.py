@@ -889,6 +889,105 @@ def check_S52():
          "the animation loop does not restart its frame clock on every frame")
 
 
+def check_S53():
+    """[S-53] geotags follow the stored Location setting: the row reads it, Off stops the listener, a Camera2 still sets or clears JPEG_GPS_LOCATION every time"""
+    # audit 2026-12-07: getStringValue answered "On" for any parameter built with a camera, so
+    # stills were geotagged with the setting off; a null fix left the request's old GPS key in place
+    gps = read(jfile("GpsParameter.java"))
+    need("getGlobal(SettingKeys.LOCATION_MODE).get()" in method_body(gps, "getStringValue"),
+         "the Location row no longer reads the stored setting")
+    off = method_body(gps, "set").split("else", 1)
+    need(len(off) == 2 and "stopLocationListining()" in off[1], "turning Location off no longer stops the listener")
+    shot = method_body(read(jfile("PictureModuleApi2.java")), "captureStillPicture")
+    need("getGlobal(SettingKeys.LOCATION_MODE).get()" in shot, "the still reads a location without asking the stored setting")
+    for call in (r"cameraUiWrapper\.captureSessionHandler\.SetCaptureParameter\(CaptureRequest\.JPEG_GPS_LOCATION,\s*currentLocation\)",
+                 r"stillImageCapture\.setLocation\(currentLocation\)"):
+        need(re.search(call, shot), f"captureStillPicture no longer calls {call}")
+        need(not re.search(r"if\s*\(\s*currentLocation\s*!=\s*null\s*\)\s*" + call, shot),
+             "a null fix skips the GPS key again, leaving an earlier capture's coordinates in the request")
+
+
+def check_S54():
+    """[S-54] the share activity writes to EXTRA_OUTPUT only with the caller's ClipData write grant, and refuses before the camera opens otherwise"""
+    # audit 2026-12-07: any app could name a Uri only GlassCam could write and have it overwritten
+    src = read(jfile("ActivityGlassCamShare.java"))
+    grant = method_body(src, "isCallerGrantedOutput")
+    for what in ("FLAG_GRANT_WRITE_URI_PERMISSION", "getClipData()", "resolveContentProvider", "getPackageName()"):
+        need(what in grant, f"isCallerGrantedOutput no longer checks {what}")
+    create = method_body(src, "onCreate")
+    m = re.search(r"if\s*\(outputUri == null \|\| !isCallerGrantedOutput\(callerIntent, outputUri\)\)\s*\{([^}]*)\}", create)
+    need(m and "RESULT_CANCELED" in m.group(1) and "finish();" in m.group(1) and "return;" in m.group(1),
+         "an ungranted EXTRA_OUTPUT is not refused in onCreate")
+    need('openOutputStream(outputUri, "wt")' in src, "the output is no longer truncated as it is written")
+
+
+def check_S55():
+    """[S-55] over the lock screen only the system's secure actions start GlassCam; the pager holds the camera alone, gear and gallery ask for an unlock, the cell shows this session's captures"""
+    # audit 2026-12-07: settings and the whole gallery were a swipe away on a locked phone, and the
+    # secure_camera extra let any app start that mode through the exported launcher activity
+    secure = re.sub(r"//[^\n]*", "", method_body(read(jfile("SecureCamera.java")), "checkSecure"))
+    need("Extra(" not in secure and "getExtras()" not in secure,
+         "an intent extra starts the lock-screen camera again")
+    pager = read(jfile("NextGenCameraUiSlidePagerAdapter.java"))
+    need(re.search(r"return\s+cameraOnly\s*\?\s*1\s*:\s*3\s*;", method_body(pager, "getCount")),
+         "the locked pager holds more than the camera page")
+    frag = read(jfile("NextGenMainFragment.java"))
+    need("isLockedSecureCamera()" in method_body(frag, "initScreenSlide"), "the pager no longer asks whether the phone is locked")
+    need("runUnlocked(" in method_body(frag, "openSettings"), "the gear opens the settings without an unlock")
+    cell = read(jfile("NextGenGalleryButton.java"))
+    need("runUnlocked(open)" in cell, "the gallery cell opens the viewer without an unlock")
+    need(re.search(r"locked\s*\?\s*sessionCapture\s*:", method_body(cell, "refresh")),
+         "the locked gallery cell shows captures older than this session")
+
+
+def native_def(src, name):
+    """Body of the C++ member DngWriter::name, brace-matched from its definition."""
+    i = src.find(f"DngWriter::{name}(")
+    return method_body(src[i:], name) if i >= 0 else ""
+
+
+def check_S56():
+    """[S-56] the native unpackers refuse a buffer shorter than their frame, copyString allocates its terminator, the stacker reads every strip"""
+    # audit 2026-12-07: reads past a short buffer, a one-byte overflow in copyString, a heap
+    # overflow in the stacker on a multi-strip DNG, rawSize unset on the direct-buffer path
+    writer = read(os.path.join(NATIVE, "DngWriter.cpp"))
+    for name in ("processTight", "processLoose", "processSXXX16crop"):
+        need(re.search(r"rawSize <= 0 \|\| needed > \(size_t\)rawSize\)\s*\{[^}]*return;", native_def(writer, name)),
+             f"{name} no longer refuses a buffer shorter than its frame")
+    for name in ("process10tight", "process12tight"):
+        need(re.search(r"stride = rawSize / height;\s*if \(stride < shouldberowsize\)\s*\{[^}]*return;", native_def(writer, name)),
+             f"{name} no longer measures its stride against the buffer")
+    need(re.search(r"sixteenBitInput && \(rawSize <= 0", native_def(writer, "writeRawStuff")),
+         "the 16-bit paths no longer check the input's size")
+    fd = read(os.path.join(NATIVE, "RawToDng.cpp"))
+    need(re.search(r"writer->rawSize\s*=", fd[fd.find("SetBayerDataBufferFD"):]), "the direct-buffer path leaves rawSize unset")
+    jni = read(os.path.join(NATIVE, "JniUtils.h"))
+    copy = jni[jni.find("copyString("):jni.find("copyfloatArray(")]
+    need("new char[len + 1]" in copy and "memcpy(out, fsp, len + 1)" in copy, "copyString no longer allocates its terminator")
+    stack = read(os.path.join(NATIVE, "DngStacker.cpp"))
+    need(re.search(r"tstrip_t strips = TIFFNumberOfStrips\(tif\);\s*for \(tstrip_t s = 0; s < strips; s\+\+\)\s*\{\s*tmsize_t n = TIFFReadRawStrip\(tif, s,", stack),
+         "the stacker no longer reads every strip of a frame")
+    opens = re.findall(r"(\w+) = TIFFOpen\([^;]*\);\s*(if \(\w+ == NULL\))?", stack)
+    need(opens and all(test == f"if ({var} == NULL)" for var, test in opens),
+         "a file libtiff cannot open is used unchecked")
+
+
+def check_S57():
+    """[S-57] a RAW capture's DNG pairs its image with the result of the same SENSOR_TIMESTAMP, and RAW10 is copied before its Image closes"""
+    # audit 2026-12-07: a leftover result or image was paired with the next frame's, and the RAW10
+    # save task read an Image already closed (IllegalStateException)
+    cap = read(jfile("AbstractImageCapture.java"))
+    drop = method_body(cap, "dropMismatchedPair")
+    need("CaptureResult.SENSOR_TIMESTAMP" in drop and "image.getTimestamp()" in drop, "frames are no longer paired by timestamp")
+    for name in ("onImageAvailable", "setCaptureResult"):
+        body = method_body(cap, name)
+        need("dropMismatchedPair();" in body and body.index("dropMismatchedPair();") < body.index("createTask();"),
+             f"{name} builds a save task before dropping a mismatched pair")
+    raw = read(jfile("RawImageCapture.java"))
+    need(re.search(r"pairsResultByTimestamp\(\)\s*\{\s*return true;", raw), "RAW captures no longer pair by timestamp")
+    need(re.search(r"process_rawWithDngConverter\(bytes, DngProfile\.Mipi,", raw), "RAW10 hands the Image itself to the save task again")
+
+
 # --------------------------------------------------------------------------------------------
 
 def main():

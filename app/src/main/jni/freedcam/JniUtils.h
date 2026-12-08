@@ -11,12 +11,18 @@
 #define  LOG_TAG    "freedcam.JniUtils"
 #define  LOGD(...)  __android_log_print(ANDROID_LOG_DEBUG,LOG_TAG,__VA_ARGS__)
 
+// Sized from the modified-UTF-8 bytes plus the terminator (ST9). Until 4.3.105 it allocated
+// GetStringLength() - UTF-16 units, no room for the NUL - and strcpy'd past the end on every call.
 static char* copyString(JNIEnv* env, jstring input)
 {
+    if (input == NULL)
+        return NULL;
     const char * fsp = env->GetStringUTFChars(input,NULL);
-    int len = env->GetStringLength(input);
-    char* out = new char[len];
-    strcpy(out, fsp);
+    if (fsp == NULL)
+        return NULL;
+    size_t len = strlen(fsp);
+    char* out = new char[len + 1];
+    memcpy(out, fsp, len + 1);
     env->ReleaseStringUTFChars(input,fsp);
     return out;
 }

@@ -10,11 +10,15 @@
 package glasscam.cam;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.ProviderInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.provider.MediaStore;
 
 import java.io.InputStream;
@@ -54,9 +58,46 @@ public class ActivityGlassCamShare extends ActivityGlassCamMain implements FileL
         Log.d(TAG, "action " + action);
         captureRequested = MediaStore.ACTION_IMAGE_CAPTURE.equals(action);
         if (captureRequested) {
-            outputUri = callerIntent.getParcelableExtra(MediaStore.EXTRA_OUTPUT);
+            if (callerIntent.hasExtra(MediaStore.EXTRA_OUTPUT)) {
+                // the untyped getter (the typed one is API 33): a non-Uri extra must refuse, not throw
+                Parcelable extra = callerIntent.getParcelableExtra(MediaStore.EXTRA_OUTPUT);
+                outputUri = extra instanceof Uri ? (Uri) extra : null;
+                if (outputUri == null || !isCallerGrantedOutput(callerIntent, outputUri)) {
+                    Log.d(TAG, "refused EXTRA_OUTPUT " + extra);
+                    setResult(Activity.RESULT_CANCELED);
+                    finish();
+                    return;
+                }
+            }
             GlassCamApplication.fileListController().setNotifyFilesChanged(this);
         }
+    }
+
+    /**
+     * I4: write only to a content:// URI the caller handed over with a write grant in its ClipData.
+     * The system checks at launch that the caller itself may write there (a grant it does not hold
+     * fails its startActivity), so GlassCam never writes with its own rights: not to a file:// path,
+     * not through its own FileProvider, not over its own MediaStore photos or its picked SAF tree.
+     * Platform callers get this for free: Instrumentation moves EXTRA_OUTPUT into the ClipData with
+     * FLAG_GRANT_WRITE_URI_PERMISSION (Intent.migrateExtraStreamToClipData). Until 4.3.105 the URI
+     * was opened unchecked.
+     */
+    private boolean isCallerGrantedOutput(Intent intent, Uri uri) {
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null)
+            return false;
+        if ((intent.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0)
+            return false;
+        ProviderInfo provider = getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
+        if (provider != null && getPackageName().equals(provider.packageName))
+            return false;
+        ClipData clip = intent.getClipData();
+        if (clip == null)
+            return false;
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            if (uri.equals(clip.getItemAt(i).getUri()))
+                return true;
+        }
+        return false;
     }
 
     @Override
@@ -77,7 +118,8 @@ public class ActivityGlassCamShare extends ActivityGlassCamMain implements FileL
             Intent result = new Intent();
             if (outputUri != null) {
                 try (InputStream in = file.getInputStream();
-                     OutputStream out = getContentResolver().openOutputStream(outputUri)) {
+                     // "wt": plain "w" may leave a longer old file's tail behind the JPEG
+                     OutputStream out = getContentResolver().openOutputStream(outputUri, "wt")) {
                     if (out == null)
                         throw new IllegalStateException("caller output not writable: " + outputUri);
                     byte[] buf = new byte[64 * 1024];
