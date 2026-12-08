@@ -134,6 +134,8 @@ public class IntervalHandler
         final int myRun;
         final Handler handler;
         synchronized (waitForCaptureEnd) {
+            if (!working)
+                return;   // cancelled between StartInterval and here: request no handler nobody releases
             myRun = ++run;   // B1: a loop left over from a cancelled run sees the change and ends
             captureDone = false;
             handler = SharedBackgroundHandlerPool.getInstance().requestHandler("IntervalHandler");
@@ -146,8 +148,9 @@ public class IntervalHandler
             SuperDoWork module = picmodule;
             if (!isCurrent(myRun))
                 return;   // cancelled before it started: the cancel released the handler
+            armCapture();
             module.SuperDoTheWork();
-            awaitCapture(myRun);
+            awaitCapture(myRun, module);
             boolean captureTimeOver=isIntervalCaptureTimeOver();
             long startTimeCapture = 0;
             long endTimeCapture = 0;
@@ -165,8 +168,9 @@ public class IntervalHandler
                 else {
                     Log.d(TAG, "Start ImageCapture");
                     startTimeCapture = SystemClock.uptimeMillis();
+                    armCapture();
                     module.SuperDoTheWork();
-                    awaitCapture(myRun);
+                    awaitCapture(myRun, module);
                     if (!isCurrent(myRun))
                         break;
                     endTimeCapture = SystemClock.uptimeMillis();
@@ -209,24 +213,34 @@ public class IntervalHandler
         }
     }
 
+    /** Forgets a save notice left over from the previous capture (a JPEG+DNG frame sends two). */
+    private void armCapture()
+    {
+        synchronized (waitForCaptureEnd) {
+            captureDone = false;
+        }
+    }
+
     /**
-     * Waits for the capture just started to be saved (notifyImageCaptured), for at most
-     * CAPTURE_WAIT_MS. B1: the wait had no timeout and no flag, so a save that was refused or failed
-     * (no notify), or a notify that came before the wait, left the loop asleep forever; a cancel
-     * now wakes it too.
+     * Waits until the capture just started has been saved (notifyImageCaptured) and the module has
+     * finished it, for at most CAPTURE_WAIT_MS. B1: the wait had no timeout and no flag, so a save
+     * that was refused or failed (no notify), or a notify that came before the wait, left the loop
+     * asleep forever; a cancel now wakes it too. The module's own working flag is checked as well:
+     * a late second notice cannot start the next capture while one is running (that aborted it).
      */
-    private void awaitCapture(int myRun)
+    private void awaitCapture(int myRun, SuperDoWork module)
     {
         synchronized (waitForCaptureEnd) {
             long deadline = SystemClock.uptimeMillis() + CAPTURE_WAIT_MS;
-            while (!captureDone && working && run == myRun) {
+            while ((!captureDone || module.isWorking()) && working && run == myRun) {
                 long left = deadline - SystemClock.uptimeMillis();
                 if (left <= 0) {
                     Log.d(TAG, "No saved image after " + CAPTURE_WAIT_MS + " ms, going on");
                     break;
                 }
                 try {
-                    waitForCaptureEnd.wait(left);
+                    // the module's flag sends no notice: look again at least every MODULE_POLL_MS
+                    waitForCaptureEnd.wait(Math.min(left, MODULE_POLL_MS));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -235,6 +249,8 @@ public class IntervalHandler
             captureDone = false;
         }
     }
+
+    private static final long MODULE_POLL_MS = 100;
 
     public void CancelInterval()
     {

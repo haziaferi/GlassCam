@@ -175,11 +175,12 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
             parameterHandler.get(SettingKeys.PICTURE_FORMAT).setViewState(AbstractParameter.ViewState.Visible);
         if (parameterHandler.get(SettingKeys.M_BURST) != null)
             parameterHandler.get(SettingKeys.M_BURST).setViewState(AbstractParameter.ViewState.Visible);
-        if (isRecording)
-            stopRecording(true);
         // D7: the recording session closes asynchronously; its onClosed must not rebuild a preview on a
         // module that is being torn down (pause, module switch), whose surfaces are released below.
+        // The flag is never raised here (set-then-clear left a window for onClosed in between).
         restartPreviewOnClose.set(false);
+        if (isRecording)
+            stopRecording(true, false);
         Log.d(TAG, "DestroyModule");
         try {
             videoRecorder.release();
@@ -218,6 +219,11 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
     }
 
     private void stopRecording(boolean removesurface) {
+        stopRecording(removesurface, true);
+    }
+
+    /** @param restartPreview whether the recording session's close brings the preview back (D7) */
+    private void stopRecording(boolean removesurface, boolean restartPreview) {
         Log.d(TAG, "stopRecording");
         videoRecorder.stop();
 
@@ -227,7 +233,7 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
         Log.d(TAG,"remove surface record");
         if (removesurface)
             cameraUiWrapper.captureSessionHandler.RemoveSurface(recorderSurface);
-        restartPreviewOnClose.set(true);
+        restartPreviewOnClose.set(restartPreview);
         cameraUiWrapper.captureSessionHandler.CloseCaptureSession();
 
         recorderSurface = null;

@@ -424,6 +424,7 @@ void DngWriter::processTight(TIFF *tif) {
         }
 
         if (TIFFWriteScanline(tif, pixel.data(), row, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -482,7 +483,8 @@ void DngWriter::process10tight(TIFF *tif) {
             d[4] = (s[3] & 0b00111111)<<2 | (s[4]& 0b11000000)>>6;//110100 00
         }
     }
-    TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize);
+    if (TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize) < 0)
+        writeFailed = true;
     LOGD("Finalizng DNG");
 }
 
@@ -521,7 +523,8 @@ void DngWriter::process12tight(TIFF *tif) {
             d[2] = (s[1] & 0x0F) << 4 | s[2] >> 4;
         }
     }
-    TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize);
+    if (TIFFWriteRawStrip(tif, 0, out.data(), (tmsize_t)outSize) < 0)
+        writeFailed = true;
     LOGD("Finalizng DNG");
 }
 
@@ -573,6 +576,7 @@ void DngWriter::processLoose(TIFF *tif) {
 
         }
         if (TIFFWriteScanline (tif, pixel.data(), row, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -607,9 +611,11 @@ void DngWriter::processSXXX16(TIFF *tif) {
             pixel2[col] =  high << 8 |low;
         }
         if (TIFFWriteScanline (tif, pixel, row, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
         if (TIFFWriteScanline (tif, pixel2, row+1, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -633,11 +639,13 @@ void DngWriter::process16ToLossless(TIFF *tiff) {
     uint8_t* encoded = NULL;
     int encodedLength = 0;
     ret = lj92_encode( (uint16_t*)&input[0], halfwidth, height, 10, halfwidth, halfwidth, NULL, 0, &encoded, &encodedLength );
-    TIFFWriteRawTile(tiff, 0, encoded, encodedLength );
+    if (ret != 0 || TIFFWriteRawTile(tiff, 0, encoded, encodedLength ) < 0)
+        writeFailed = true;
     LOGD("endcoded tile 0: %i", encodedLength);
     free( encoded );
     ret = lj92_encode( (uint16_t*)&input[width], halfwidth, height, 10, halfwidth, halfwidth, NULL, 0, &encoded, &encodedLength );
-    TIFFWriteRawTile(tiff, 1, encoded, encodedLength );
+    if (ret != 0 || TIFFWriteRawTile(tiff, 1, encoded, encodedLength ) < 0)
+        writeFailed = true;
     LOGD("encoded tile 1: %i", encodedLength);
     free( encoded );
 }
@@ -676,6 +684,7 @@ void DngWriter::processSXXX16crop(TIFF *tif) {
             pixel[col] =  high << 8 |low;
         }
         if (TIFFWriteScanline (tif, pixel.data(), row, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -746,15 +755,19 @@ void DngWriter::quadBayer16bit(TIFF *tif) {
 
         }
         if (TIFFWriteScanline (tif, pixel, row, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
         if (TIFFWriteScanline (tif, pixel2, row+1, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
         if (TIFFWriteScanline (tif, pixel3, row+2, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
         if (TIFFWriteScanline (tif, pixel4, row+3, 0) != 1) {
+            writeFailed = true;
             LOGD("Error writing TIFF scanline.");
         }
     }
@@ -812,7 +825,8 @@ void DngWriter::process16to10(TIFF *tif) {
         pixel[i+3] = (G2_ar[0] & 0b00111111 ) << 2 | (R_ar[1] & 0b00000011);//333333 H44
         pixel[i+4] = R_ar[0]; //44444444
     }
-    TIFFWriteRawStrip(tif, 0, pixel, (tmsize_t)dngProfile->rawheight*rowsizeInBytes);
+    if (TIFFWriteRawStrip(tif, 0, pixel, (tmsize_t)dngProfile->rawheight*rowsizeInBytes) < 0)
+        writeFailed = true;
     LOGD("Finalizng DNG");
 
     LOGD("Free Memory process16to10");
@@ -871,7 +885,8 @@ void DngWriter::process16to12(TIFF *tif) {
         pixel[i+4] = (G2_ar[0] & 0b00001111 ) << 4 | (R_ar[1] &  0b00001111); //3333 4444
         pixel[i+5] = R_ar[0]; //4444 4444
     }
-    TIFFWriteRawStrip(tif, 0, pixel, (tmsize_t)dngProfile->rawheight*rowsizeInBytes);
+    if (TIFFWriteRawStrip(tif, 0, pixel, (tmsize_t)dngProfile->rawheight*rowsizeInBytes) < 0)
+        writeFailed = true;
     LOGD("Finalizng DNG");
 
     LOGD("Free Memory process16to12");
@@ -978,6 +993,7 @@ bool DngWriter::WriteDNG() {
     LOGD("init ext tags");
     LOGD("init ext tags done");
     rawRefused = false;
+    writeFailed = false;
     TIFF *tif;
     LOGD("has file description: %b", hasFileDes);
     if(hasFileDes == true)
@@ -1031,7 +1047,8 @@ bool DngWriter::WriteDNG() {
     LOGD("writeRawStuff");
     writeRawStuff(tif);
 
-    TIFFWriteDirectory(tif);
+    if (!TIFFWriteDirectory(tif))
+        writeFailed = true;
     LOGD("set exif");
     if(exifInfo != NULL)
     {
@@ -1059,9 +1076,11 @@ bool DngWriter::WriteDNG() {
 
     }
 
+    if (!TIFFFlush(tif))
+        writeFailed = true;
     TIFFClose(tif);
 
 
-    LOGD("DONE refused:%d", rawRefused);
-    return !rawRefused;
+    LOGD("DONE refused:%d writeFailed:%d", rawRefused, writeFailed);
+    return !rawRefused && !writeFailed;
 }

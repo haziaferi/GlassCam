@@ -41,7 +41,7 @@ import glasscam.utils.SoundPlayer;
  */
 public abstract class ModuleAbstract<CW extends CameraWrapperInterface> implements ModuleInterface
 {
-    protected boolean isWorking;
+    protected volatile boolean isWorking;   // read by the interval loop's thread (C22)
     protected boolean isLowStorage;
     public String name;
     private final String TAG = ModuleAbstract.class.getSimpleName();

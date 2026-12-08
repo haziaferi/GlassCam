@@ -460,6 +460,17 @@ public class DngConvertingFragment extends Fragment
         return bytes.toByteArray();
     }
 
+    /** "name.bayer" / "name.RAW" -> "name.dng"; null for a name that is already a DNG. */
+    static String dngNameFor(String name)
+    {
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot + 1) : "";
+        if (ext.equalsIgnoreCase(FileEnding.DNG))
+            return null;
+        return base + "." + FileEnding.DNG;
+    }
+
     private Bitmap convertRawToDng(BaseHolder baseHolder)
     {
         if (baseHolder == null)   // a path that matched no file in the gallery's list
@@ -475,10 +486,16 @@ public class DngConvertingFragment extends Fragment
             Log.WriteEx(ex);
             return null;
         }
+        // The output is the input's name with its extension swapped for .dng. Until 4.3.106 only the
+        // text "bayer" was replaced, so a .raw (or .BAYER) input got its own name back: the lookup
+        // below picked the source itself and "rwt" truncated it (PR #7 review).
+        String dngName = dngNameFor(baseHolder.getName());
+        if (dngName == null)
+            return null;   // already a DNG: nothing to convert, and never overwrite the source
         File file;
         if (baseHolder instanceof FileHolder)
-            file = new File(((FileHolder) baseHolder).getFile().getAbsolutePath().replace(FileEnding.BAYER, FileEnding.DNG));
-        else file = new File(baseHolder.getName().replace(FileEnding.BAYER, FileEnding.DNG));
+            file = new File(((FileHolder) baseHolder).getFile().getParentFile(), dngName);
+        else file = new File(dngName);
 
         RawToDng dng = RawToDng.GetInstance();
         /*dng.setOpcode3(AppsettingsManager.getOpcode3());
@@ -492,6 +509,8 @@ public class DngConvertingFragment extends Fragment
             if (holder != null && holder.getName().equals(file.getName()))
                 out = holder;
         }
+        if (out == baseHolder || (out != null && holderUri(out) != null && holderUri(out).equals(holderUri(baseHolder))))
+            return null;   // the source itself: never truncate or delete it
         boolean created = out == null;
         if (created)
             out = fileListController.getNewImgFileHolder(file);

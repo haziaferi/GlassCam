@@ -1055,8 +1055,16 @@ def check_S59():
     # audit 2026-12-07 (B1): an untimed wait() with no flag; a restart ran two loops
     src = read(jfile("IntervalHandler.java"))
     wait = method_body(src, "awaitCapture")
-    need("waitForCaptureEnd.wait(left);" in wait and "CAPTURE_WAIT_MS" in wait and "!captureDone" in wait,
+    need("waitForCaptureEnd.wait(Math.min(left, MODULE_POLL_MS));" in wait and "CAPTURE_WAIT_MS" in wait and "!captureDone" in wait,
          "the loop waits for a save without a deadline or a flag")
+    need(re.search(r"while \(\(!captureDone \|\| module\.isWorking\(\)\) && working && run == myRun\)", wait),
+         "a late second save notice (JPEG+DNG) lets the next capture start while one runs")
+    need(src.count("armCapture();\n") == 2 and re.search(r"armCapture\(\);\s*module\.SuperDoTheWork\(\);", src)
+         and "captureDone = false;" in method_body(src, "armCapture"),
+         "a notice left from the previous capture ends the next wait at once")
+    start = method_body(src, "startInterval")
+    need(re.search(r"synchronized \(waitForCaptureEnd\) \{\s*if \(!working\)\s*return;", start),
+         "a cancel between StartInterval and the loop leaves a handler nobody releases")
     need("waitForCaptureEnd.wait();" not in src, "an untimed wait is back in the interval loop")
     need(re.search(r"captureDone = true;[^\n]*\n\s*waitForCaptureEnd\.notifyAll\(\);", method_body(src, "notifyImageCaptured")),
          "a notify that comes before the wait is lost again")
@@ -1080,9 +1088,13 @@ def check_S60():
     need(re.search(r"if \(restartPreviewOnClose\.getAndSet\(false\)\)[^\n]*\n\s*startPreview\(\);", method_body(rec, "onClosed")),
          "the recording session's onClosed restarts the preview unconditionally again")
     destroy = method_body(video, "DestroyModule")
-    need("restartPreviewOnClose.set(false);" in destroy and destroy.index("stopRecording(true)") < destroy.index("restartPreviewOnClose.set(false);"),
-         "tearing the module down no longer cancels the preview restart")
-    need("restartPreviewOnClose.set(true);" in method_body(video, "stopRecording"), "a stop the person asked for no longer brings the preview back")
+    need("stopRecording(true, false);" in destroy and "restartPreviewOnClose.set(true)" not in video,
+         "tearing the module down lets the recording session's close rebuild the preview")
+    need("restartPreviewOnClose.set(false);" in destroy and destroy.index("restartPreviewOnClose.set(false);") < destroy.index("stopRecording(true, false);"),
+         "tearing the module down no longer cancels the preview restart before the stop")
+    need(re.search(r"private void stopRecording\(boolean removesurface\) \{\s*stopRecording\(removesurface, true\);", video)
+         and "restartPreviewOnClose.set(restartPreview);" in video,
+         "a stop the person asked for no longer brings the preview back")
     th = read(jfile("CameraThreadHandler.java"))
     need(re.search(r"if \(cameraThreadHandler == owner\)\s*cameraThreadHandler = null;", method_body(th, "close")),
          "closing drops another activity's camera handler again")
@@ -1119,8 +1131,12 @@ def check_S62():
     writer = read(os.path.join(NATIVE, "DngWriter.cpp"))
     need(writer.count("rawRefused = true;") >= 12, "a native unpacker refuses its data without telling WriteDNG")
     wd = native_def(writer, "WriteDNG")
-    need("rawRefused = false;" in wd and wd.rstrip().rstrip("}").rstrip().endswith("return !rawRefused;"),
-         "WriteDNG no longer reports a refused frame")
+    need("rawRefused = false;" in wd and "writeFailed = false;" in wd
+         and wd.rstrip().rstrip("}").rstrip().endswith("return !rawRefused && !writeFailed;"),
+         "WriteDNG no longer reports a refused frame or a failed write")
+    need(writer.count("writeFailed = true;") >= 15, "a libtiff write error (full storage) is reported as written again")
+    need(re.search(r"if \(!TIFFFlush\(tif\)\)\s*writeFailed = true;", wd) and re.search(r"if \(!TIFFWriteDirectory\(tif\)\)\s*writeFailed = true;", wd),
+         "a failed directory write or flush is reported as written")
     need(wd.count("return false;") == 2, "WriteDNG reports a file that did not open, or a frame with no data, as written")
     jni = read(os.path.join(NATIVE, "RawToDng.cpp"))
     need("return written ? JNI_TRUE : JNI_FALSE;" in jni, "the JNI WriteDNG drops the writer's result")
@@ -1132,8 +1148,13 @@ def check_S62():
     need(raw.count("written = rawToDng.WriteDngWithProfile(profile);") == 2 and "reportSave(fileholder, written);" in raw,
          "a DNG save is reported whatever the writer said")
     jpeg = method_body(save, "saveJpeg")
-    need(jpeg.index("written = true;") > jpeg.index("outStream.write(bytesTosave);") and "reportSave(fileholder, written);" in jpeg,
-         "a JPEG save is reported before it is written")
+    need(re.search(r"outStream\.flush\(\);\s*\}\s*written = true;", jpeg) and "reportSave(fileholder, written);" in jpeg,
+         "a JPEG save is reported before its stream is closed")
+    task = read(jfile("ImageTask.java"))
+    need("fileListController().reportFailedSave(" in method_body(task, "deleteFailedSave"), "a failed save is deleted without telling the person")
+    uri = method_body(read(jfile("UriHolder.java")), "delete")
+    need(re.search(r"if \(DocumentsContract\.isDocumentUri\(context, mediaStoreUri\)\) \{\s*try \{\s*return DocumentsContract\.deleteDocument\(", uri),
+         "a failed save under the picked folder (SAF) is not deleted")
     need(re.search(r"if \(written\) \{\s*moduleInterface\.internalFireOnWorkDone\(fileholder\);\s*return;\s*\}\s*deleteFailedSave\(fileholder\);\s*moduleInterface\.internalFireOnWorkFailed\(\);",
                    method_body(save, "reportSave")), "a failed save is reported as a capture or left on disk")
     need("internalFireOnWorkDone(" not in jpeg and "internalFireOnWorkDone(" not in raw, "a save path reports a capture without checking it")
@@ -1157,6 +1178,11 @@ def check_S63():
     need("available()" not in src and "readAll(in)" in body, "the converter reads only what the stream says is available")
     need(re.search(r"if \(created \|\| opened\) \{", body), "a failed conversion deletes an existing DNG it never opened, or leaves an empty one")
     need("written = dng.WriteDngWithProfile(dngprofile);" in body, "the converter ignores whether the DNG was written")
+    need(re.search(r"String dngName = dngNameFor\(baseHolder\.getName\(\)\);\s*if \(dngName == null\)\s*return null;", body),
+         "the output name is no longer the input's with its extension swapped (a .raw got its own name back)")
+    need("ext.equalsIgnoreCase(FileEnding.DNG)" in method_body(src, "dngNameFor"), "a DNG input is converted onto itself")
+    need(re.search(r"if \(out == baseHolder \|\| [^\n]*holderUri\(out\)\.equals\(holderUri\(baseHolder\)\)\)\)\s*return null;", body),
+         "the converter can open its own source for writing and truncate it")
 
 
 def check_S64():

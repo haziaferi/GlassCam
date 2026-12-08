@@ -267,10 +267,12 @@ public class ImageSaveTask extends ImageTask
             return;
         }
         boolean written = false;
-        try (BufferedOutputStream outStream = new BufferedOutputStream(fileholder.getOutputStream())) {
-            outStream.write(bytesTosave);
-            outStream.flush();
-            written = true;
+        try {
+            try (BufferedOutputStream outStream = new BufferedOutputStream(fileholder.getOutputStream())) {
+                outStream.write(bytesTosave);
+                outStream.flush();
+            }
+            written = true;   // after the close: a failing close (the last bytes to disk) is a failed save
         } catch (IOException | RuntimeException e) {
             Log.WriteEx(e);
         }

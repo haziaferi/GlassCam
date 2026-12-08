@@ -27,7 +27,8 @@ public abstract class ImageTask implements Runnable {
 
     /**
      * F2: a save that failed leaves an empty or truncated entry behind (the holder is created before
-     * the write). Remove it instead of reporting it as a capture; a failing delete must not throw.
+     * the write). Remove it instead of reporting it as a capture, and tell the user (a refused
+     * capture, with no holder, was already told why); a failing delete must not throw.
      */
     protected static void deleteFailedSave(BaseHolder fileholder) {
         if (fileholder == null)
@@ -37,5 +38,6 @@ public abstract class ImageTask implements Runnable {
         } catch (RuntimeException ex) {
             Log.WriteEx(ex);
         }
+        GlassCamApplication.fileListController().reportFailedSave(fileholder.getName());
     }
 }

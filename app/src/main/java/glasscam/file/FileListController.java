@@ -257,6 +257,14 @@ public class FileListController {
                         android.widget.Toast.LENGTH_LONG).show());
     }
 
+    /** A capture whose file could not be written (ST10): it was deleted, and the user is told. */
+    public void reportFailedSave(String what) {
+        Log.d(TAG, "save failed: " + what);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                android.widget.Toast.makeText(context, com.hazia.glasscam.R.string.storage_save_failed,
+                        android.widget.Toast.LENGTH_LONG).show());
+    }
+
     public boolean DeleteFile(BaseHolder file) {
         boolean deleted;
         int index = -1;
