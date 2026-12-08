@@ -83,10 +83,23 @@ public class AfBracketApi2 extends PictureModuleApi2
         super.DestroyModule();
     }
 
+    /** The preview's focus before the bracket took it over, put back when the last frame is done. */
+    private Integer afModeBefore;
+    private Float focusDistanceBefore;
+
+    /** Focus positions between the bracket's first and last frame: none for a single frame. */
+    private int stepFor(int range) {
+        return PICSTOTAKE > 1 ? range / (PICSTOTAKE - 1) : 0;
+    }
+
     @Override
     protected void onStartTakePicture() {
         super.onStartTakePicture();
-        PICSTOTAKE = cameraUiWrapper.getParameterHandler().get(SettingKeys.M_BURST).getIntValue();
+        // D3: the frame count, not the burst list's index (0 for "1", which divided by zero on the
+        // camera thread); captureStillPicture set it from the same value just before this call
+        PICSTOTAKE = BurstCounter.getBurstCount();
+        afModeBefore = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE);
+        focusDistanceBefore = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.LENS_FOCUS_DISTANCE);
         cameraUiWrapper.captureSessionHandler.SetCaptureParameter(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
         cameraUiWrapper.captureSessionHandler.SetPreviewParameter(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF,true);
         int max  = 0;
@@ -104,7 +117,7 @@ public class AfBracketApi2 extends PictureModuleApi2
         if (min == 0 && max == 0)
         {
             focusCaptureRange = settingsManager.get(SettingKeys.M_FOCUS).getValues().length -1;
-            focusStep = focusCaptureRange /PICSTOTAKE;
+            focusStep = stepFor(focusCaptureRange);
             currentFocusPos = 1;
         }
         else {
@@ -116,7 +129,7 @@ public class AfBracketApi2 extends PictureModuleApi2
                 focusCaptureRange = min - max;
                 currentFocusPos = max;
             }
-            focusStep = focusCaptureRange /PICSTOTAKE;
+            focusStep = stepFor(focusCaptureRange);
 
         }
         Log.d(TAG,"onStartTakePicture() min:" + min + " max:" + max +" focusCaptureRange:" + focusCaptureRange + " focusStep:" + focusStep + " currentFocusPos:" + currentFocusPos);
@@ -137,6 +150,15 @@ public class AfBracketApi2 extends PictureModuleApi2
     @Override
     protected void finishCapture() {
         super.finishCapture();
+        // D3: the bracket's last frame gives the preview its focus back (it stayed manual, at the
+        // last bracket distance, until the module was left)
+        if (afModeBefore != null && BurstCounter.getImageCaptured() >= BurstCounter.getBurstCount()) {
+            if (afModeBefore == CaptureRequest.CONTROL_AF_MODE_OFF && focusDistanceBefore != null)
+                cameraUiWrapper.captureSessionHandler.SetPreviewParameter(CaptureRequest.LENS_FOCUS_DISTANCE, focusDistanceBefore, false);
+            cameraUiWrapper.captureSessionHandler.SetCaptureParameter(CaptureRequest.CONTROL_AF_MODE, afModeBefore);
+            cameraUiWrapper.captureSessionHandler.SetPreviewParameter(CaptureRequest.CONTROL_AF_MODE, afModeBefore, true);
+            afModeBefore = null;
+        }
     }
 
     @Override

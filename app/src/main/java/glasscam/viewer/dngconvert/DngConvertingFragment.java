@@ -51,6 +51,7 @@ import com.hazia.glasscam.R.array;
 import com.hazia.glasscam.R.id;
 import com.hazia.glasscam.R.string;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -100,7 +101,6 @@ public class DngConvertingFragment extends Fragment
     private String bayerPattern;
     private long filesize;
 
-    private BaseHolder out;
     SettingsManager settingsManager = GlassCamApplication.settingsManager();
     FileListController fileListController = GlassCamApplication.fileListController();
 
@@ -319,14 +319,13 @@ public class DngConvertingFragment extends Fragment
             for (BaseHolder b : files)
             {
                 if (path.equals(holderUri(b))) {
-                    try {
-                        InputStream stream = b.getInputStream();
-                        filesize = stream.available();
-                        stream.close();
-                    } catch (FileNotFoundException e) {
-                        e.printStackTrace();
-                    } catch (IOException e) {
-                        e.printStackTrace();
+                    // the file's real length (the DNG profiles are keyed by it); the stream's estimate is
+                    // only what it can hand over without blocking (F1)
+                    try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(Uri.parse(path), "r")) {
+                        if (pfd != null)
+                            filesize = pfd.getStatSize();
+                    } catch (IOException | IllegalArgumentException | SecurityException e) {
+                        Log.WriteEx(e);
                     }
                 }
             }
@@ -407,7 +406,8 @@ public class DngConvertingFragment extends Fragment
                 for (String s : files)
                 {
                     BaseHolder b = fileListController.findFile(s);
-                    convertFiles.add(b);
+                    if (b != null)   // F1: an unlisted path is skipped, not converted as null
+                        convertFiles.add(b);
                 }
             }
             if (convertFiles.isEmpty())
@@ -448,76 +448,116 @@ public class DngConvertingFragment extends Fragment
         }
     }
 
+    /** Every byte of the input. F1: the stream's estimate is only what can be read without blocking, so a
+     *  content:// stream could hand the native writer a short buffer it then refused or misread. */
+    private static byte[] readAll(InputStream in) throws IOException
+    {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] chunk = new byte[1 << 16];
+        int n;
+        while ((n = in.read(chunk)) != -1)
+            bytes.write(chunk, 0, n);
+        return bytes.toByteArray();
+    }
+
+    /** "name.bayer" / "name.RAW" -> "name.dng"; null for a name that is already a DNG. */
+    static String dngNameFor(String name)
+    {
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot + 1) : "";
+        if (ext.equalsIgnoreCase(FileEnding.DNG))
+            return null;
+        return base + "." + FileEnding.DNG;
+    }
+
     private Bitmap convertRawToDng(BaseHolder baseHolder)
     {
+        if (baseHolder == null)   // a path that matched no file in the gallery's list
+            return null;
         byte[] data = null;
-        try {
-            InputStream in = baseHolder.getInputStream();
-            data = new byte[in.available()];
-            in.read(data);
-            in.close();
-            //data = RawToDng.readFile(file);
+        try (InputStream in = baseHolder.getInputStream()) {
+            if (in == null)
+                return null;
+            data = readAll(in);
             Log.d("Main", "Filesize: " + data.length + " File:" + baseHolder.getName());
 
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             Log.WriteEx(ex);
             return null;
         }
+        // The output is the input's name with its extension swapped for .dng. Until 4.3.106 only the
+        // text "bayer" was replaced, so a .raw (or .BAYER) input got its own name back: the lookup
+        // below picked the source itself and "rwt" truncated it (PR #7 review).
+        String dngName = dngNameFor(baseHolder.getName());
+        if (dngName == null)
+            return null;   // already a DNG: nothing to convert, and never overwrite the source
         File file;
         if (baseHolder instanceof FileHolder)
-            file = new File(((FileHolder) baseHolder).getFile().getAbsolutePath().replace(FileEnding.BAYER, FileEnding.DNG));
-        else file = new File(baseHolder.getName().replace(FileEnding.BAYER, FileEnding.DNG));
+            file = new File(((FileHolder) baseHolder).getFile().getParentFile(), dngName);
+        else file = new File(dngName);
 
         RawToDng dng = RawToDng.GetInstance();
         /*dng.setOpcode3(AppsettingsManager.getOpcode3());
         dng.setOpcode2(AppsettingsManager.getOpcode2());*/
-        if (out == null) {
-            for (BaseHolder holder: fileListController.getFiles())
-            {
-                if (holder.getName().equals(file.getName()))
-                    out = holder;
-            }
-            if(out == null)
-                out = fileListController.getNewImgFileHolder(file);
-            if (out == null)   // refused: the GlassCam/ folder is unavailable (the user was told)
-                return null;
+        // F1: each raw gets its own output. Until 4.3.106 the output was a field set by the first file
+        // only, so a batch wrote every raw into the first DNG; and the SAF branch looked the output up
+        // again by name (findFile), which is null for a name it does not list and crashed.
+        BaseHolder out = null;
+        for (BaseHolder holder: fileListController.getFiles())
+        {
+            if (holder != null && holder.getName().equals(file.getName()))
+                out = holder;
         }
+        if (out == baseHolder || (out != null && holderUri(out) != null && holderUri(out).equals(holderUri(baseHolder))))
+            return null;   // the source itself: never truncate or delete it
+        boolean created = out == null;
+        if (created)
+            out = fileListController.getNewImgFileHolder(file);
+        if (out == null)   // refused: the GlassCam/ folder is unavailable (the user was told)
+            return null;
         dng.setExifData(new ExifInfo(100,0,0,0,0,0,"",""));
+        boolean written = false;
+        boolean opened = false;   // "rwt" truncated it: an older DNG of the same name is gone either way
         {
             ParcelFileDescriptor pfd = null;
-            if (fileListController.getGlassCamDocumentFolder() != null && settingsManager.GetWriteExternal()) {
-                DocumentFile df = fileListController.getGlassCamDocumentFolder();
-                DocumentFile wr = df.findFile(out.getName());
-                try {
-
+            try {
+                // the output's own URI (MediaStore item or SAF document), or the plain file
+                String target = holderUri(out);
+                if (target != null)
                     // "rwt": converting the same raw again rewrites its DNG; "rw" left the old bytes in front, so
                     // libtiff appended (a second conversion doubled the file, A/B on the 6T 2026-10-22)
-                    pfd = getContext().getContentResolver().openFileDescriptor(wr.getUri(), "rwt");
-                } catch (FileNotFoundException | IllegalArgumentException ex) {
-                    Log.WriteEx(ex);
-                    return null;
-                }
+                    pfd = getContext().getContentResolver().openFileDescriptor(Uri.parse(target), "rwt");
+                else if (out instanceof FileHolder)
+                    pfd = ParcelFileDescriptor.open(((FileHolder) out).getFile(), ParcelFileDescriptor.MODE_READ_WRITE
+                            | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE);
+            } catch (FileNotFoundException | IllegalArgumentException | SecurityException ex) {
+                Log.WriteEx(ex);
             }
-            else {
-                try {
-                    pfd = getContext().getContentResolver().openFileDescriptor(((UriHolder)out).getMediaStoreUri(), "rwt");
-                } catch (FileNotFoundException e) {
-                    e.printStackTrace();
-                }
-            }
-
 
             if (pfd != null) {
+                opened = true;
                 dng.SetBayerDataFD(data, pfd, file.getName());
-                dng.WriteDngWithProfile(dngprofile);
+                written = dng.WriteDngWithProfile(dngprofile);
                 try {
                     pfd.close();
                 } catch (IOException e) {
                     Log.WriteEx(e);
-                    return null;
                 }
                 pfd = null;
             }
+        }
+        if (!written) {
+            // F2: a refused or failed conversion leaves no empty DNG behind (one made for it, or one it
+            // truncated); an existing DNG that never opened is left as it was
+            if (created || opened) {
+                try {
+                    out.delete(getContext());
+                } catch (RuntimeException ex) {
+                    Log.WriteEx(ex);
+                }
+            }
+            return null;
         }
 
 

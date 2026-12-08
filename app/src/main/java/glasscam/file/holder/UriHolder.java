@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Size;
 
@@ -80,7 +81,15 @@ public class UriHolder extends BaseHolder {
 
     @Override
     public boolean delete(Context context) {
-
+        // A SAF document (a capture under the picked tree) has no MediaStore row: ID is 0 and a
+        // DocumentsProvider refuses the "_ID = ?" delete below, so the file stayed (PR #7 review).
+        if (DocumentsContract.isDocumentUri(context, mediaStoreUri)) {
+            try {
+                return DocumentsContract.deleteDocument(context.getContentResolver(), mediaStoreUri);
+            } catch (FileNotFoundException e) {
+                return false;
+            }
+        }
         int del = context.getContentResolver().delete(
                 mediaStoreUri,
                 MediaStore.Images.Media._ID +" = ?",

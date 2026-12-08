@@ -38,7 +38,7 @@ public class RawToDng
     private native long GetRawBytesSize(ByteBuffer byteBuffer);
     private native void SetGPSData(ByteBuffer byteBuffer, ByteBuffer gpsBuffer);
     private native void SetThumbData(byte[] mThumb, int widht, int height,ByteBuffer byteBuffer);
-    private native void WriteDNG(ByteBuffer byteBuffer);
+    private native boolean WriteDNG(ByteBuffer byteBuffer);
     private native void SetOpCode(ByteBuffer byteBuffer, ByteBuffer opcode);
     private native void SetModelAndMake(String model, String make,ByteBuffer byteBuffer);
     private native void SetBayerData(byte[] fileBytes, String fileout,ByteBuffer byteBuffer);
@@ -184,10 +184,15 @@ public class RawToDng
     }
 
 
-    public void WriteDngWithProfile(DngProfile profile)
+    /**
+     * Writes the DNG. False when nothing usable was written (F2): no profile, the file did not open,
+     * or the native unpacker refused the data as too short for the frame; the caller then deletes the
+     * entry instead of reporting a capture.
+     */
+    public boolean WriteDngWithProfile(DngProfile profile)
     {
         if (profile == null)
-            return;
+            return false;
         SetModelAndMake(Build.MANUFACTURER);
         if (profile.toneMapProfile != null)
         {
@@ -203,7 +208,7 @@ public class RawToDng
                 SetBaselineExposure(profile.toneMapProfile.getBaselineExposure(),byteBuffer);
         }
         SetBayerInfo(profile.matrixes.getByteBuffer(),profile.getByteBuffer(),byteBuffer);
-        WriteDNG(byteBuffer);
+        boolean written = WriteDNG(byteBuffer);
         recycle(byteBuffer);
         byteBuffer = null;
         if (fileout != null) {
@@ -213,6 +218,7 @@ public class RawToDng
                 e.printStackTrace();
             }
         }
+        return written;
     }
 
     public static byte[] readFile(File file) throws IOException {

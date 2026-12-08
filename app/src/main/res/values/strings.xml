@@ -113,6 +113,7 @@
     <string name="setting_wb_description">White balance preset for the scene\'s light</string>
     <string name="dngstack_no_dng">Select DNG files to stack</string>
     <string name="storage_glasscam_folder_failed">Nothing saved: the GlassCam folder could not be created in the chosen storage. Pick the folder again in Storage Location.</string>
+    <string name="storage_save_failed">Photo not saved: writing the file failed. Check the free space in the chosen storage.</string>
     <string name="setting_scene_header">Scene:</string>
     <string name="setting_scene_description">Select the Scene that matches current Scenario</string>
     <string name="setting_focuspeakcolor_header">Focus-peak colour:</string>

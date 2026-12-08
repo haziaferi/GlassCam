@@ -61,6 +61,7 @@
     <string name="setting_wb_description">Preimpostazione del bilanciamento del bianco per la luce della scena</string>
     <string name="dngstack_no_dng">Seleziona i file DNG da unire</string>
     <string name="storage_glasscam_folder_failed">Nulla è stato salvato: impossibile creare la cartella GlassCam nella memoria scelta. Scegli di nuovo la cartella in Posizione memoria.</string>
+    <string name="storage_save_failed">Foto non salvata: la scrittura del file non è riuscita. Controlla lo spazio libero nella memoria scelta.</string>
     <string name="setting_color_header">Effetto colore:</string>
     <string name="setting_controlmode_description">Controlla le funzioni principali della fotocamera, disabilitare per un controllo manuale</string>
     <string name="setting_controlmode_header">Controllo fotocamera:</string>
