@@ -36,24 +36,69 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
         imageReader.setOnImageAvailableListener(this,sharedCameraBackground);
     }
 
+    /** How long getSaveTask waits for a frame's image once its result is in. */
+    private static final long SAVE_TASK_WAIT_MS = 10000;
+    private boolean released;
+
+    /**
+     * Ends one frame: the task and the frame's result both go (ST9). Until 4.3.105 only the task
+     * did, so an image that arrived before its own result was paired with the previous frame's
+     * result, and the DNG carried the previous frame's exposure, ISO and neutral.
+     */
     public void resetTask()
     {
-        task = null;
+        synchronized (this) {
+            task = null;
+            result = null;
+        }
     }
 
     @Override
     public ImageTask getSaveTask() {
         synchronized (this) {
-            if (task == null) {
+            // a wake-up without a task (an image held back for its own result) waits on
+            long deadline = System.currentTimeMillis() + SAVE_TASK_WAIT_MS;
+            while (task == null && !released) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) {
+                    Log.d(TAG, "no image for this result in " + SAVE_TASK_WAIT_MS + " ms");
+                    break;
+                }
                 Log.d(TAG, "Task is null wait");
                 try {
-                    this.wait();
+                    this.wait(left);
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    Thread.currentThread().interrupt();
+                    break;
                 }
             }
+            return task;
         }
-        return task;
+    }
+
+    /** True where the task reads the capture result (DNG metadata): pair image and result by timestamp. */
+    protected boolean pairsResultByTimestamp() {
+        return false;
+    }
+
+    /**
+     * ST9: an image and a result are one frame only when the result's SENSOR_TIMESTAMP equals the
+     * image's timestamp (documented equal for ImageReader outputs). An older image is dropped; an
+     * older result is dropped and the image waits for its own.
+     */
+    private void dropMismatchedPair() {
+        if (!pairsResultByTimestamp() || image == null || result == null)
+            return;
+        Long resultTs = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        if (resultTs == null || resultTs == image.getTimestamp())
+            return;
+        Log.d(TAG, "image " + image.getTimestamp() + " is not the result's frame " + resultTs);
+        if (image.getTimestamp() < resultTs) {
+            image.close();
+            image = null;
+        } else {
+            result = null;
+        }
     }
 
     @Override
@@ -67,7 +112,15 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
         Log.d(TAG,"onImageAvailable");
         synchronized (this)
         {
-            image = reader.acquireLatestImage();
+            Image next = reader.acquireLatestImage();
+            if (next == null)
+                return;
+            // an image still held here was never paired; replaced without a close it stayed
+            // acquired and counted against the reader's maxImages
+            if (image != null)
+                image.close();
+            image = next;
+            dropMismatchedPair();
             createTask();
             this.notifyAll();
             Log.d(TAG, "Add new img to queue");
@@ -83,6 +136,7 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
         {
             Log.d(TAG,"setCaptureResult");
             result = captureResult;
+            dropMismatchedPair();
             createTask();
             this.notifyAll();
         }
@@ -98,6 +152,7 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
     {
         synchronized (this)
         {
+            released = true;
             this.notifyAll();
         }
         Log.d(TAG,"release");

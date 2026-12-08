@@ -25,15 +25,29 @@ public class NextGenCameraUiSlidePagerAdapter extends FragmentStatePagerAdapter
 
     ScreenSlideFragment.ButtonClick click;
     SettingsManager settingsManager;
+    /** I5: built over the lock screen - the camera page is the only page. */
+    private final boolean cameraOnly;
 
-    public NextGenCameraUiSlidePagerAdapter(FragmentManager fm, ScreenSlideFragment.ButtonClick click) {
+    public NextGenCameraUiSlidePagerAdapter(FragmentManager fm, ScreenSlideFragment.ButtonClick click, boolean cameraOnly) {
         super(fm);
         this.click = click;
+        this.cameraOnly = cameraOnly;
         settingsManager = GlassCamApplication.settingsManager();
+    }
+
+    /** The camera page's position: 1 normally, 0 when it is the only page. */
+    public int cameraPage() {
+        return cameraOnly ? 0 : 1;
+    }
+
+    public boolean isCameraOnly() {
+        return cameraOnly;
     }
 
     @Override
     public Fragment getItem(int position) {
+        if (cameraOnly)
+            position = 1;
         if (position == 0) {
             return settingsMenuFragment;
         }
@@ -52,7 +66,7 @@ public class NextGenCameraUiSlidePagerAdapter extends FragmentStatePagerAdapter
 
     @Override
     public int getCount() {
-        return 3;
+        return cameraOnly ? 1 : 3;
     }
 
     @Nullable

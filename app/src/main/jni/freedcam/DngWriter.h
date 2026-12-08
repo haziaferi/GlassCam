@@ -57,11 +57,12 @@ public:
     char*_model = NULL;
     char* _dateTime = NULL;
 
-    long rawSize;
+    // bytes behind bayerBytes; every unpacker that reads rows checks against it (ST9)
+    long rawSize = 0;
 
-    char *fileSavePath;
+    char *fileSavePath = NULL;
     long fileLength;
-    unsigned char* bayerBytes;
+    unsigned char* bayerBytes = NULL;
 
     float *tonecurve;
     int tonecurvesize;

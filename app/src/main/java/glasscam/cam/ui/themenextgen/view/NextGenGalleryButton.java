@@ -1,6 +1,7 @@
 package glasscam.cam.ui.themenextgen.view;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.util.AttributeSet;
@@ -15,6 +16,7 @@ import androidx.annotation.Nullable;
 import com.hazia.glasscam.R;
 
 import glasscam.GlassCamApplication;
+import glasscam.cam.ActivityGlassCamMain;
 import glasscam.file.FileListController;
 import glasscam.file.holder.BaseHolder;
 import glasscam.utils.GlassCamPool;
@@ -44,10 +46,41 @@ public class NextGenGalleryButton extends FrameLayout implements FileListControl
         thumb = findViewById(R.id.imageView_gallery_thumb);
         glyph = findViewById(R.id.textView_gallery_glyph);
         setOnClickListener(v -> {
-            Intent intent = new Intent(getContext(), ActivityGlassCamViewer.class);
-            intent.putExtra(ActivityGlassCamViewer.EXTRA_OPEN_NEWEST_PHOTO, true);
-            getContext().startActivity(intent);
+            Runnable open = () -> {
+                Intent intent = new Intent(getContext(), ActivityGlassCamViewer.class);
+                intent.putExtra(ActivityGlassCamViewer.EXTRA_OPEN_NEWEST_PHOTO, true);
+                getContext().startActivity(intent);
+            };
+            ActivityGlassCamMain camera = cameraActivity();
+            if (camera != null)
+                camera.runUnlocked(open);   // I5: unlock first
+            else
+                open.run();
         });
+    }
+
+    /** The newest capture saved while this view lives; over the lock screen it is the only one shown (I5). */
+    private volatile BaseHolder sessionCapture;
+
+    private ActivityGlassCamMain cameraActivity() {
+        Context c = getContext();
+        while (c instanceof ContextWrapper) {
+            if (c instanceof ActivityGlassCamMain)
+                return (ActivityGlassCamMain) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private boolean overLockScreen() {
+        ActivityGlassCamMain camera = cameraActivity();
+        return camera != null && camera.isLockedSecureCamera();
+    }
+
+    @Override
+    public void onCaptureSaved(BaseHolder file) {
+        sessionCapture = file;
+        refresh();
     }
 
     @Override
@@ -79,9 +112,11 @@ public class NextGenGalleryButton extends FrameLayout implements FileListControl
 
     private void refresh() {
         final int mine = generation.incrementAndGet();
+        final boolean locked = overLockScreen();
         GlassCamPool.Execute(() -> {
-            // read under the controller's own lock (synchronizing on the list was another monitor)
-            BaseHolder newest = GlassCamApplication.fileListController().newestFile();
+            // read under the controller's own lock (synchronizing on the list was another monitor);
+            // over the lock screen only a capture from this session, never the last one before the lock
+            BaseHolder newest = locked ? sessionCapture : GlassCamApplication.fileListController().newestFile();
             Bitmap bitmap = null;
             if (newest != null) {
                 try {

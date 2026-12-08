@@ -16,6 +16,7 @@ import com.hazia.glasscam.R;
 import glasscam.ActivityAbstract;
 import glasscam.ActivityContainer;
 import glasscam.GlassCamApplication;
+import glasscam.cam.ActivityGlassCamMain;
 import glasscam.cam.apis.CameraApiManager;
 import glasscam.cam.apis.basecamera.Size;
 import glasscam.cam.apis.camera2.Camera2;
@@ -126,6 +127,13 @@ public class NextGenMainFragment extends Fragment implements CameraHolderEvent, 
         cameraApiManager.onResume();
         if (!settingsManager.appVersionHasChanged() && uiViewPagerAdapter == null)
             initScreenSlide();
+        else if (uiViewPagerAdapter != null && !uiViewPagerAdapter.isCameraOnly() && isLockedSecureCamera())
+            initScreenSlide();   // I5: unlocked from the gear, then locked again - back to the camera alone
+    }
+
+    private boolean isLockedSecureCamera() {
+        return getActivity() instanceof ActivityGlassCamMain
+                && ((ActivityGlassCamMain) getActivity()).isLockedSecureCamera();
     }
 
     @Override
@@ -147,13 +155,18 @@ public class NextGenMainFragment extends Fragment implements CameraHolderEvent, 
         // relying on this child-FragmentManager fix so the same duplication can't recur - if this
         // line ever goes back to getFragmentManager()/getChildFragmentManager() from a different
         // scope, re-check HelpFragment for the stray-overlay symptom before assuming it's unrelated.
-        uiViewPagerAdapter = new NextGenCameraUiSlidePagerAdapter(getChildFragmentManager(),onThumbBackClick);
-        if (uiViewPager == null)
+        // I5: over the lock screen the pager holds the camera page alone - the settings drawer and
+        // the screen-slide gallery (with Delete) were one swipe away without the PIN until 4.3.105.
+        boolean cameraOnly = isLockedSecureCamera();
+        uiViewPagerAdapter = new NextGenCameraUiSlidePagerAdapter(getChildFragmentManager(),onThumbBackClick, cameraOnly);
+        boolean firstPager = uiViewPager == null;
+        if (firstPager)
             uiViewPager = view.findViewById(R.id.viewPager_fragmentHolder);
         uiViewPager.setOffscreenPageLimit(2);
         uiViewPager.setAdapter(uiViewPagerAdapter);
-        uiViewPager.setCurrentItem(1);
-        uiViewPager.addOnPageChangeListener(new androidx.viewpager.widget.ViewPager.SimpleOnPageChangeListener() {
+        uiViewPager.setCurrentItem(uiViewPagerAdapter.cameraPage());
+        if (firstPager)
+            uiViewPager.addOnPageChangeListener(new androidx.viewpager.widget.ViewPager.SimpleOnPageChangeListener() {
             @Override
             public void onPageSelected(int position) {
                 // leaving the settings page: drop the search field's keyboard and focus
@@ -172,17 +185,32 @@ public class NextGenMainFragment extends Fragment implements CameraHolderEvent, 
 
     /** BACK while the settings page is showing closes it instead of leaving the app (2026-09-16). */
     public boolean closeSettingsIfOpen() {
-        if (uiViewPager != null && uiViewPager.getCurrentItem() == 0) {
+        if (uiViewPager != null && uiViewPagerAdapter != null && !uiViewPagerAdapter.isCameraOnly()
+                && uiViewPager.getCurrentItem() == 0) {
             uiViewPager.setCurrentItem(1, true);
             return true;
         }
         return false;
     }
 
-    /** Batch 3: the settings page had no visible entry (swipe only) - the gear cell calls this. */
+    /** Batch 3: the settings page had no visible entry (swipe only) - the gear cell calls this.
+     *  Over the lock screen it asks for the unlock first, then rebuilds the full pager (I5). */
     public void openSettings() {
-        if (uiViewPager != null)
+        if (uiViewPager == null || uiViewPagerAdapter == null)
+            return;
+        if (!uiViewPagerAdapter.isCameraOnly()) {
             uiViewPager.setCurrentItem(0, true);
+            return;
+        }
+        if (!(getActivity() instanceof ActivityGlassCamMain))
+            return;
+        ((ActivityGlassCamMain) getActivity()).runUnlocked(() -> {
+            if (!isAdded() || view == null)
+                return;
+            initScreenSlide();
+            if (!uiViewPagerAdapter.isCameraOnly())
+                uiViewPager.setCurrentItem(0, true);
+        });
     }
 
     //get called when the back button from screenslidefragment gets clicked

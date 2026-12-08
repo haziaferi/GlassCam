@@ -59,12 +59,13 @@ public class GpsParameter extends AbstractParameter implements BooleanSettingMod
         return ViewState.Visible;
     }
 
+    /** The stored setting alone decides (SPEC C21): until 4.3.105 any parameter built with a camera
+     *  answered "On", so Camera2 photos kept their geotag after the user turned location off. */
     @Override
     public String getStringValue()
     {
-        if (cameraUiWrapper == null && !settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get())
-            return GlassCamApplication.getStringFromRessources(R.string.off_);
-        return GlassCamApplication.getStringFromRessources(R.string.on_);
+        return GlassCamApplication.getStringFromRessources(
+                settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get() ? R.string.on_ : R.string.off_);
     }
 
     @Override
@@ -75,29 +76,7 @@ public class GpsParameter extends AbstractParameter implements BooleanSettingMod
     @Override
     public void setStringValue(String valueToSet, boolean setToCamera)
     {
-        if (permissionManager.isPermissionGranted(PermissionManager.Permissions.Location) &&
-                valueToSet.equals(GlassCamApplication.getStringFromRessources(R.string.on_)))
-        {
-            settingsManager.getGlobal(SettingKeys.LOCATION_MODE).set(true);
-            if (valueToSet.equals(GlassCamApplication.getStringFromRessources(R.string.off_))) {
-                locationManager.stopLocationListining();
-                fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.off_));
-            }
-            if (valueToSet.equals(GlassCamApplication.getStringFromRessources(R.string.on_))) {
-                locationManager.startListing();
-                fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.on_));
-            }
-        }
-        else
-        {
-            if (!userAcceptedPermission && !askedForPermission)
-            if (valueToSet.equals(GlassCamApplication.getStringFromRessources(R.string.on_))
-                    && !permissionManager.isPermissionGranted(PermissionManager.Permissions.Location))
-                permissionManager.requestPermission(PermissionManager.Permissions.Location);
-            settingsManager.getGlobal(SettingKeys.LOCATION_MODE).set(false);
-            fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.off_));
-            askedForPermission = false;
-        }
+        set(valueToSet.equals(GlassCamApplication.getStringFromRessources(R.string.on_)));
     }
 
     @Override
@@ -107,18 +86,11 @@ public class GpsParameter extends AbstractParameter implements BooleanSettingMod
 
     @Override
     public void set(boolean bool) {
-        if (permissionManager.isPermissionGranted(PermissionManager.Permissions.Location) &&
-                bool)
+        if (bool && permissionManager.isPermissionGranted(PermissionManager.Permissions.Location))
         {
-            settingsManager.getGlobal(SettingKeys.LOCATION_MODE).set(bool);
-            if (!bool) {
-                locationManager.stopLocationListining();
-                fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.off_));
-            }
-            if (bool) {
-                locationManager.startListing();
-                fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.on_));
-            }
+            settingsManager.getGlobal(SettingKeys.LOCATION_MODE).set(true);
+            locationManager.startListing();
+            fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.on_));
         }
         else
         {
@@ -127,6 +99,8 @@ public class GpsParameter extends AbstractParameter implements BooleanSettingMod
                         && !permissionManager.isPermissionGranted(PermissionManager.Permissions.Location))
                     permissionManager.requestPermission(PermissionManager.Permissions.Location);
             settingsManager.getGlobal(SettingKeys.LOCATION_MODE).set(false);
+            // Off stops the listener and drops the last fix, so no capture can still read one (C21).
+            locationManager.stopLocationListining();
             fireStringValueChanged(GlassCamApplication.getStringFromRessources(R.string.off_));
             askedForPermission = false;
         }

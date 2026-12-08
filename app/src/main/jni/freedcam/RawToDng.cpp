@@ -97,10 +97,12 @@ extern "C"
     JNIEXPORT void JNICALL Java_glasscam_jni_RawToDng_SetBayerDataBufferFD(JNIEnv *env, jobject thiz,jobject fileBytes, jint fileDescriptor, jstring filename,jobject javaHandler)
     {
         DngWriter* writer = (DngWriter*)env->GetDirectBufferAddress(javaHandler);
-        //writer->rawSize = env->GetArrayLength(fileBytes);
         LOGD("Try to set SetBayerDataFD");
 
         writer->bayerBytes = static_cast<unsigned char *>(env->GetDirectBufferAddress(fileBytes));
+        // ST9: the unpackers bound their reads by rawSize; until 4.3.105 this path left it unset
+        jlong capacity = env->GetDirectBufferCapacity(fileBytes);
+        writer->rawSize = (writer->bayerBytes != NULL && capacity > 0) ? (long)capacity : 0;
 
         LOGD(" set Bayerdata");
         writer->fileDes = (int)fileDescriptor;

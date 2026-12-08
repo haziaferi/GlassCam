@@ -437,13 +437,19 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
 
         Log.d(TAG,"########### captureStillPicture ###########");
 
+        // C21: geotag only while the stored setting is on, and clear the request's GPS key
+        // otherwise - it stays in the still-capture builder until the session is rebuilt.
         Location currentLocation = null;
-        if (cameraUiWrapper.getParameterHandler().get(SettingKeys.LOCATION_MODE).getStringValue().equals(GlassCamApplication.getStringFromRessources(R.string.on_)))
+        if (settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get())
         {
             currentLocation = locationManager.getCurrentLocation();
             Log.d(TAG,"currentLocation null:" +(currentLocation == null));
-            if (currentLocation != null)
-                cameraUiWrapper.captureSessionHandler.SetCaptureParameter(CaptureRequest.JPEG_GPS_LOCATION,currentLocation);
+        }
+        try {
+            // null removes the GPS coordinates, timestamp and method (CameraMetadataNative.setGpsLocation)
+            cameraUiWrapper.captureSessionHandler.SetCaptureParameter(CaptureRequest.JPEG_GPS_LOCATION, currentLocation);
+        } catch (IllegalArgumentException ex) {
+            Log.WriteEx(ex);
         }
 
         for (int i = 0; i< captureController.getImageCaptures().size();i++)
@@ -458,8 +464,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
                 stillImageCapture.setOrientation(orientationManager.getCurrentOrientation());
                 stillImageCapture.setCharacteristics(cameraUiWrapper.getCameraHolder().characteristics);
                 stillImageCapture.setCaptureType(captureType);
-                if (currentLocation != null)
-                    stillImageCapture.setLocation(currentLocation);
+                stillImageCapture.setLocation(currentLocation);
                 String cmat = settingsManager.get(SettingKeys.MATRIX_SET).get();
                 if (cmat != null && !TextUtils.isEmpty(cmat) && !cmat.equals("off")) {
                     stillImageCapture.setCustomMatrix(settingsManager.getMatrixesMap().get(cmat));

@@ -64,11 +64,14 @@ public class LocationManager implements LocationListener, LifecycleObserver
         stopLocationListining();
     }
 
-    /*@OnLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    // C21: pausing stops the listener, so resuming starts it again when the setting is on and the
+    // permission granted (startListing checks both). Until 4.3.105 nothing restarted it: after any
+    // trip to the background, stills had no geotag until the row was toggled.
+    @OnLifecycleEvent(Lifecycle.Event.ON_RESUME)
     public void onResume()
     {
-        startLocationListing();
-    }*/
+        startListing();
+    }
 
 
     @SuppressLint("MissingPermission")
