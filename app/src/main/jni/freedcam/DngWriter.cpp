@@ -436,10 +436,9 @@ void DngWriter::processTight(TIFF *tif) {
 }
 
 //shift 10bit mipi into 10bit readable raw data
-// ST9: rows are read at the data's own stride and written at the packed one, bounded on both
-// sides. Until 4.3.105 the output was sized from a stride computed from the width while the loop
-// ran over the whole input, so any profile whose real stride was wider (2592x1944 in a 6430720
-// byte file: 3308 against 3240) wrote up to ~320 KB past the output buffer.
+// ST9: exactly height rows are read, each bounded by the buffer, and written at the packed width.
+// Until 4.3.105 the loop ran over the whole input, padding rows included, so a padded dump
+// (2592x1944 in 6430720 bytes: 40 rows of padding plus the page tail) wrote past the output buffer.
 void DngWriter::process10tight(TIFF *tif) {
     const unsigned char *ar = bayerBytes;
     const int height = dngProfile->rawheight;
@@ -449,10 +448,14 @@ void DngWriter::process10tight(TIFF *tif) {
         LOGD("process10tight: nothing to write");
         return;
     }
-    // the data's own stride (a few trailing bytes, fewer than one per row, are ignored)
-    const long stride = rawSize / height;
-    if (stride < shouldberowsize) {
-        LOGD("process10tight: %ld bytes hold no %d rows of %d", rawSize, height, shouldberowsize);
+    // MIPI rows start every packed width rounded up to 8 bytes, as FreeDcam always read them (Camera2
+    // RAW10 is repacked to this stride in RawImageCapture). The buffer is not height rows of one
+    // stride: legacy dumps pad the height and round the file up to a page (6430720 bytes for
+    // 2592x1944 is 3240 x 1984 rounded to 4 KiB), so rawSize/height is no stride.
+    const long stride = -(-5 * dngProfile->rawwidht >> 5) << 3;
+    if (stride < shouldberowsize
+            || (size_t)stride * (height - 1) + shouldberowsize > (size_t)rawSize) {
+        LOGD("process10tight: %ld bytes hold no %d rows of %ld", rawSize, height, stride);
         return;
     }
     LOGD("stride: %ld packed: %d", stride, shouldberowsize);

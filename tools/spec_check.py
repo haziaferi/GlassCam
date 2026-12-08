@@ -903,7 +903,7 @@ def check_S53():
     for call in (r"cameraUiWrapper\.captureSessionHandler\.SetCaptureParameter\(CaptureRequest\.JPEG_GPS_LOCATION,\s*currentLocation\)",
                  r"stillImageCapture\.setLocation\(currentLocation\)"):
         need(re.search(call, shot), f"captureStillPicture no longer calls {call}")
-        need(not re.search(r"if\s*\(\s*currentLocation\s*!=\s*null\s*\)\s*" + call, shot),
+        need(not re.search(r"if\s*\(\s*currentLocation\s*!=\s*null\s*\)\s*\{?\s*" + call, shot),
              "a null fix skips the GPS key again, leaving an earlier capture's coordinates in the request")
 
 
@@ -932,7 +932,13 @@ def check_S55():
     need(re.search(r"return\s+cameraOnly\s*\?\s*1\s*:\s*3\s*;", method_body(pager, "getCount")),
          "the locked pager holds more than the camera page")
     frag = read(jfile("NextGenMainFragment.java"))
-    need("isLockedSecureCamera()" in method_body(frag, "initScreenSlide"), "the pager no longer asks whether the phone is locked")
+    slide = method_body(frag, "initScreenSlide")
+    need(re.search(r"boolean cameraOnly = isLockedSecureCamera\(\);", slide)
+         and re.search(r"new NextGenCameraUiSlidePagerAdapter\([^;]*,\s*cameraOnly\)", slide),
+         "the pager is no longer built from whether the phone is locked")
+    need(re.search(r"!uiViewPagerAdapter\.isCameraOnly\(\) && isLockedSecureCamera\(\)\)\s*initScreenSlide\(\);",
+                   method_body(frag, "onResume")),
+         "a phone locked again after an unlock keeps the full pager")
     need("runUnlocked(" in method_body(frag, "openSettings"), "the gear opens the settings without an unlock")
     cell = read(jfile("NextGenGalleryButton.java"))
     need("runUnlocked(open)" in cell, "the gallery cell opens the viewer without an unlock")
@@ -954,9 +960,17 @@ def check_S56():
     for name in ("processTight", "processLoose", "processSXXX16crop"):
         need(re.search(r"rawSize <= 0 \|\| needed > \(size_t\)rawSize\)\s*\{[^}]*return;", native_def(writer, name)),
              f"{name} no longer refuses a buffer shorter than its frame")
-    for name in ("process10tight", "process12tight"):
-        need(re.search(r"stride = rawSize / height;\s*if \(stride < shouldberowsize\)\s*\{[^}]*return;", native_def(writer, name)),
-             f"{name} no longer measures its stride against the buffer")
+    # MIPI10 rows start every packed width rounded up to 8 bytes: legacy dumps pad the height and the
+    # page, so rawSize / height is no stride there (review of #6: every row sheared)
+    need(re.search(r"stride = -\(-5 \* dngProfile->rawwidht >> 5\) << 3;\s*if \(stride < shouldberowsize\s*"
+                   r"\|\| \(size_t\)stride \* \(height - 1\) \+ shouldberowsize > \(size_t\)rawSize\)\s*\{[^}]*return;",
+                   native_def(writer, "process10tight")),
+         "process10tight no longer reads MIPI rows at the packed width rounded to 8, bounded by the buffer")
+    need(re.search(r"stride = rawSize / height;\s*if \(stride < shouldberowsize\)\s*\{[^}]*return;", native_def(writer, "process12tight")),
+         "process12tight no longer measures its stride against the buffer")
+    raw = read(jfile("RawImageCapture.java"))
+    need(re.search(r"int stride = \(\(5 \* width \+ 31\) >> 5\) << 3;", raw) and "buffer.get(bytes, r * stride, n)" in raw,
+         "Camera2 RAW10 is no longer repacked to the stride the native unpacker reads")
     need(re.search(r"sixteenBitInput && \(rawSize <= 0", native_def(writer, "writeRawStuff")),
          "the 16-bit paths no longer check the input's size")
     fd = read(os.path.join(NATIVE, "RawToDng.cpp"))

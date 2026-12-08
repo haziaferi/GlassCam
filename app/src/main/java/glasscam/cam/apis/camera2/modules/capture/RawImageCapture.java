@@ -51,14 +51,27 @@ public class RawImageCapture extends StillImageCapture {
         //Log.d(TAG, "save dng");
         if(image.getFormat() == ImageFormat.RAW10) {
             Log.d(TAG, "save 10bit dng");
-            // Copy the plane, whole rows at its own stride, then close the Image. Until 4.3.105 the
-            // Image went to the save task and was closed right here, so the save read a closed
-            // Image (IllegalStateException); the native writer derives the stride as length/height.
+            // Copy the plane, then close the Image. Until 4.3.105 the Image went to the save task
+            // and was closed right here, so the save read a closed Image (IllegalStateException).
+            // Rows are repacked from the plane's stride to the one the native MIPI unpacker reads
+            // (packed width rounded up to 8 bytes, DngWriter::process10tight).
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
-            byte[] bytes = new byte[plane.getRowStride() * image.getHeight()];
-            buffer.get(bytes, 0, Math.min(buffer.remaining(), bytes.length));
-            task = process_rawWithDngConverter(bytes, DngProfile.Mipi, file,result,characteristics,image.getWidth(),image.getHeight(),moduleInterface,customMatrix,orientation,externalSD,toneMapProfile);
+            int remaining = buffer.remaining();
+            int width = image.getWidth(), height = image.getHeight();
+            int packed = width * 10 / 8;
+            int stride = ((5 * width + 31) >> 5) << 3;
+            int rowStride = plane.getRowStride();
+            byte[] bytes = new byte[stride * height];
+            for (int r = 0; r < height; r++) {
+                int from = r * rowStride;
+                int n = Math.min(packed, buffer.limit() - from);
+                if (n <= 0)
+                    break;
+                buffer.position(from);
+                buffer.get(bytes, r * stride, n);
+            }
+            task = process_rawWithDngConverter(bytes, DngProfile.Mipi, file,result,characteristics,width,height,moduleInterface,customMatrix,orientation,externalSD,toneMapProfile, remaining);
             image.close();
         }
         else if(image.getFormat() == ImageFormat.RAW_SENSOR) {
@@ -97,11 +110,13 @@ public class RawImageCapture extends StillImageCapture {
                                                            CustomMatrix customMatrix,
                                                            int orientation,
                                                            boolean externalSD,
-                                                           ToneMapProfile toneMapProfile) {
+                                                           ToneMapProfile toneMapProfile,
+                                                           int profileKey) {
+        // profileKey: the size the custom-matrix profiles are keyed by (the plane's length)
         ImageSaveTask saveTask = new ImageSaveTask(moduleInterface);
         Log.d(TAG, "Create DNG VIA RAw2DNG");
         saveTask.setBytesTosave(bytes,ImageSaveTask.RAW_SENSOR);
-        return getImageTask(rawFormat, file, captureResult, characteristics, width, height, customMatrix, orientation, externalSD, toneMapProfile, saveTask, bytes.length);
+        return getImageTask(rawFormat, file, captureResult, characteristics, width, height, customMatrix, orientation, externalSD, toneMapProfile, saveTask, profileKey);
     }
 
 

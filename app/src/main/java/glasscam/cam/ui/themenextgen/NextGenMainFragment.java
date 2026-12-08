@@ -127,6 +127,13 @@ public class NextGenMainFragment extends Fragment implements CameraHolderEvent, 
         cameraApiManager.onResume();
         if (!settingsManager.appVersionHasChanged() && uiViewPagerAdapter == null)
             initScreenSlide();
+        else if (uiViewPagerAdapter != null && !uiViewPagerAdapter.isCameraOnly() && isLockedSecureCamera())
+            initScreenSlide();   // I5: unlocked from the gear, then locked again - back to the camera alone
+    }
+
+    private boolean isLockedSecureCamera() {
+        return getActivity() instanceof ActivityGlassCamMain
+                && ((ActivityGlassCamMain) getActivity()).isLockedSecureCamera();
     }
 
     @Override
@@ -150,8 +157,7 @@ public class NextGenMainFragment extends Fragment implements CameraHolderEvent, 
         // scope, re-check HelpFragment for the stray-overlay symptom before assuming it's unrelated.
         // I5: over the lock screen the pager holds the camera page alone - the settings drawer and
         // the screen-slide gallery (with Delete) were one swipe away without the PIN until 4.3.105.
-        boolean cameraOnly = getActivity() instanceof ActivityGlassCamMain
-                && ((ActivityGlassCamMain) getActivity()).isLockedSecureCamera();
+        boolean cameraOnly = isLockedSecureCamera();
         uiViewPagerAdapter = new NextGenCameraUiSlidePagerAdapter(getChildFragmentManager(),onThumbBackClick, cameraOnly);
         boolean firstPager = uiViewPager == null;
         if (firstPager)

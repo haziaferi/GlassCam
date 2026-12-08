@@ -21,5 +21,6 @@ public class ContinouseYuvCapture extends ByteImageCapture {
         task = new EmptyTask();
         if (image !=  null)
             image.close();
+        image = null;
     }
 }

@@ -112,7 +112,14 @@ public abstract class AbstractImageCapture implements ImageCaptureInterface {
         Log.d(TAG,"onImageAvailable");
         synchronized (this)
         {
-            image = reader.acquireLatestImage();
+            Image next = reader.acquireLatestImage();
+            if (next == null)
+                return;
+            // an image still held here was never paired; replaced without a close it stayed
+            // acquired and counted against the reader's maxImages
+            if (image != null)
+                image.close();
+            image = next;
             dropMismatchedPair();
             createTask();
             this.notifyAll();
