@@ -1308,7 +1308,12 @@ def check_S67():
          "MTK: a refused picture leaves the module working")
     # second review of #8: a press during a capture got a refused picture whose captureRefused ended the capture in flight
     for name, src in (("PictureModule", pic), ("BracketModule", br), ("PictureModuleMTK", read(jfile("PictureModuleMTK.java")))):
-        need(re.search(r"mBackgroundHandler\.post\(\(\) -> \{\s*(?://[^\n]*\s*)*if \(waitForPicture\) \{[^}]*return;", method_body(src, "DoWork")),
+        # the first statement of the posted run, after its comment lines (string-split, not a regex:
+        # a repeated comment group backtracks exponentially, CodeQL on #8)
+        run = method_body(src, "DoWork").partition("mBackgroundHandler.post(() -> {")[2]
+        lines = [l.strip() for l in run.splitlines() if l.strip() and not l.strip().startswith("//")]
+        guard = "\n".join(lines[:4])
+        need(lines and lines[0] == "if (waitForPicture) {" and "return;" in guard.split("}", 1)[0],
              f"{name}: a press during a capture can end the one in flight")
     iv = read(jfile("IntervalModuleCamera1.java"))
     need("module_isWorking = false;" in method_body(iv, "IntervalCaptureIsDone"), "Camera1: after a run ends by itself the next press only 'stops' it")
