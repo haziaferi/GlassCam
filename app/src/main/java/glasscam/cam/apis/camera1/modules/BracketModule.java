@@ -62,6 +62,12 @@ public class BracketModule extends PictureModule {
     @Override
     public void DoWork() {
         mBackgroundHandler.post(() -> {
+            // C24: a press during a bracket used to restart it mid-way; now that a refused picture ends
+            // the bracket, it would also end the one in flight
+            if (waitForPicture) {
+                Log.d(TAG, "bracket in flight, skip it");
+                return;
+            }
             if (settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get())
                 cameraHolder.SetLocation(locationManager.getCurrentLocation());
             files = new BaseHolder[3];
@@ -80,9 +86,17 @@ public class BracketModule extends PictureModule {
             setExposureToCamera();
             sleep(400);
             startcapturetime = new Date().getTime();
-            cameraHolder.TakePicture(BracketModule.this);
+            if (!cameraHolder.TakePicture(BracketModule.this)) captureRefused();
 
         });
+    }
+
+    /** C24: a refused or empty frame ends the bracket and puts the exposure back to 0 EV. */
+    @Override
+    protected void captureRefused() {
+        super.captureRefused();
+        hdrCount = 3;   // past the bracket: setExposureToCamera sets 0 EV, as after a full one
+        setExposureToCamera();
     }
 
     @Override
@@ -126,8 +140,13 @@ public class BracketModule extends PictureModule {
     public void onPictureTaken(byte[] data, Camera camera) {
         if (settingsManager.getGlobal(SettingKeys.PLAY_SHUTTER_SOUND).get())
             soundPlayer.play();
-        if (data == null)
+        if (data == null) {
+            // C24: until 4.3.107 the bracket waited for this frame forever, holding BACK
+            Log.d(TAG, "onPictureTaken: no data, bracket ended");
+            startPreview();
+            captureRefused();
             return;
+        }
         if (!waitForPicture) {
             isWorking = false;
             return;
@@ -147,7 +166,7 @@ public class BracketModule extends PictureModule {
             setExposureToCamera();
             sleep(600);
             startcapturetime = new Date().getTime();
-            cameraHolder.TakePicture(BracketModule.this);
+            if (!cameraHolder.TakePicture(BracketModule.this)) captureRefused();
         }
         data = null;
     }

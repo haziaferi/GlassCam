@@ -365,7 +365,7 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
         videoRecorder.setRecordingFile(((FileHolder)recordingFile).getFile());
         videoRecorder.setErrorListener((mr, what, extra) -> {
             Log.e(TAG, "error MediaRecorder:" + what + "extra:" + extra);
-            changeCaptureState(CaptureStates.video_recording_stop);
+            recorderEndedRecording();
             if (what == MediaRecorder.MEDIA_ERROR_SERVER_DIED)
                 Log.e(TAG, "MEDIA_ERROR_SERVER_DIED");
             else if (what == MediaRecorder.MEDIA_RECORDER_ERROR_UNKNOWN)
@@ -386,12 +386,13 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
             else if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED)
             {
                 Log.d(TAG, "MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED");
-                recordnextFile(mr);
+                recorderEndedRecording();
             }
             else if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED && extra == 0)
             {
+                // reached only when setNextFile at MAX_FILESIZE_APPROACHING could not roll over
                 Log.d(TAG, "MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED");
-                recordnextFile(mr);
+                recorderEndedRecording();
             }
             else if (what == MediaRecorder.MEDIA_RECORDER_INFO_NEXT_OUTPUT_FILE_STARTED)
             {
@@ -446,13 +447,18 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
         }
     }
 
-    private void recordnextFile(MediaRecorder mr) {
-
-        if (Build.VERSION.SDK_INT < VERSION_CODES.O) {
-            Log.d(TAG, "recordnextFile");
-            stopRecording(false);
-            startRecording(false);
-        }
+    /**
+     * C24: the recorder has stopped by itself (an error, or a limit it could not roll over). Until
+     * 4.3.107 the recording stayed marked running: BACK was refused and the next shutter press
+     * "stopped" it. (The pre-Android-8 stop-and-restart roll-over that sat here is dead at minSdk 30.)
+     */
+    private void recorderEndedRecording() {
+        mBackgroundHandler.post(() -> {
+            if (isRecording)
+                stopRecording(true);
+            else
+                changeCaptureState(CaptureStates.video_recording_stop);
+        });
     }
 
     private void setNextFile()

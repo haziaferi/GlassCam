@@ -86,6 +86,8 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     // a burst or bracket series from takePicture() until its capture cycle is done; isWorking
     // drops between frames, so it can't say whether the series is still running
     private volatile boolean seriesRunning = false;
+    // C24: a shutter press during a series: it ends after the frame in flight
+    private volatile boolean stopSeriesRequested = false;
 
     private final int max_images = 5;
     private static final long FREE_IMAGE_WAIT_MS = 10000;
@@ -144,7 +146,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
 
     public CaptureController getCaptureController()
     {
-        return new CaptureController(this::onRdyToSaveImg);
+        return new CaptureController(this);
     }
 
     @Override
@@ -153,6 +155,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         super.InitModule();
         Log.d(TAG, "InitModule");
         seriesRunning = false;
+        stopSeriesRequested = false;
         changeCaptureState(CaptureStates.image_capture_stop);
         captureController = getCaptureController();
         cameraUiWrapper.getParameterHandler().get(SettingKeys.M_BURST).setIntValue(0, true);
@@ -171,7 +174,12 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     public void DoWork()
     {
         Log.d(TAG, "startWork: start new progress");
-        if(!isWorking)
+        if (seriesRunning) {
+            // C24: isWorking drops between frames, so this used to start a second series
+            Log.d(TAG, "stop the series after the frame in flight");
+            stopSeriesRequested = true;
+        }
+        else if(!isWorking)
             mBackgroundHandler.post(this::takePicture);
         else if (isWorking)
         {
@@ -379,7 +387,13 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         BurstCounter.resetImagesCaptured();
         BurstCounter.setBurstCount(Integer.parseInt(parameterHandler.get(SettingKeys.M_BURST).getStringValue()));
         isBurstCapture = BurstCounter.getBurstCount() > 1;
+        // C24: the stop request is cleared first, so a press right after the series is marked counts
+        stopSeriesRequested = false;
         seriesRunning = isBurstCapture;
+        // C24: a series whose last frame failed never handed its files on; don't mix them into this one
+        synchronized (this) {
+            filesSaved.clear();
+        }
         onStartTakePicture();
 
         if (settingsManager.hasCamera2Features() && (cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -490,7 +504,16 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         prepareCaptureBuilder(BurstCounter.getImageCaptured());
 
         Log.d(TAG, "StartStillCapture");
-        cameraUiWrapper.captureSessionHandler.StartImageCapture(captureController);
+        if (!cameraUiWrapper.captureSessionHandler.StartImageCapture(captureController)) {
+            // C24: never sent, so no callback will end it: end the capture (and its series). Posted, not
+            // called: this can run inside a bracket's finishCapture, which would then restore twice.
+            stopSeriesRequested = true;
+            mBackgroundHandler.post(() -> {
+                finishCapture();
+                internalFireOnWorkFailed();
+            });
+            return;
+        }
         changeCaptureState(CaptureStates.image_capture_start);
     }
 
@@ -546,6 +569,10 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         try
         {
             BurstCounter.increase();
+            // C24: a stop makes the frames taken the whole series, so the brackets' own
+            // finishCapture sees it complete and gives back the AE mode and focus
+            if (stopSeriesRequested)
+                BurstCounter.setBurstCount(BurstCounter.getImageCaptured());
             Log.d(TAG,"finished Capture:" + BurstCounter.getImageCaptured() + "isBurst:" + isBurstCapture);
             if (BurstCounter.getBurstCount()  > BurstCounter.getImageCaptured()) {
                 captureStillPicture();
@@ -565,6 +592,8 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         }
         catch (NullPointerException ex) {
             Log.WriteEx(ex);
+            // C24: no frame is in flight after this, so nothing else would end the series
+            seriesRunning = false;
         }
     }
 
@@ -576,6 +605,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     private void onSesssionRdy()
     {
         seriesRunning = false;
+        stopSeriesRequested = false;
         Log.d(TAG, "onSessionRdy() ######################### Rdy to Start Preview, CAPTURE CYCLE DONE #####################");
 
         if (isContAutoFocus()) {
@@ -638,5 +668,18 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         finishCapture();
     }
 
-
+    /**
+     * C24: a frame the camera failed counts as taken, so the series goes on or ends, and a burst whose
+     * other frames have saved is still handed on. A flushed frame is skipped: abortCaptures (the
+     * single-photo cancel in DoWork) and a session close end the capture themselves, and a late flush
+     * would otherwise land on the next capture.
+     */
+    @Override
+    public void onCaptureFailed(boolean flushed) {
+        Log.d(TAG,"onCaptureFailed flushed:" + flushed);
+        if (flushed)
+            return;
+        finishCapture();
+        internalFireOnWorkFailed();
+    }
 }

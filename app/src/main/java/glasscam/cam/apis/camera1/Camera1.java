@@ -26,7 +26,8 @@ public class Camera1 extends AbstractCamera<ParametersHandler,CameraHolder,Modul
 
     @Override
     public boolean isCameraOpen() {
-        return cameraIsOpen;
+        // C24: an error (server died, evicted) leaves the camera unusable without closing it
+        return cameraIsOpen && !(cameraHolder != null && cameraHolder.hasCameraError());
     }
 
     private void createCamera() {
