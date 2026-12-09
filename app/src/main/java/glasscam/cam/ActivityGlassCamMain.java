@@ -144,6 +144,8 @@ public class ActivityGlassCamMain extends ActivityAbstract
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (refuseBackWhileCapturing())
+                    return;
                 if (closeSettingsIfOpen())
                     return;
                 setEnabled(false);
@@ -262,7 +264,7 @@ public class ActivityGlassCamMain extends ActivityAbstract
         {
             // the hardware/adb BACK key used to bypass the back dispatcher (gesture BACK never
             // did), so the settings page could only be closed by gesture; route both the same way
-            if (keyCode == KeyEvent.KEYCODE_BACK && closeSettingsIfOpen())
+            if (keyCode == KeyEvent.KEYCODE_BACK && (refuseBackWhileCapturing() || closeSettingsIfOpen()))
                 return true;
             closeActivity();
             return true;
@@ -287,6 +289,28 @@ public class ActivityGlassCamMain extends ActivityAbstract
     {
         moveTaskToBack(true);
     }
+
+    /**
+     * BACK during a video recording, an interval run or a bracket/burst series used to send the
+     * app to the background mid-capture. Now it does nothing but say so; at rest it still exits.
+     */
+    private boolean refuseBackWhileCapturing() {
+        glasscam.cam.apis.basecamera.CameraWrapperInterface camera =
+                cameraApiManager == null ? null : cameraApiManager.getCamera();
+        if (camera == null || camera.getModuleHandler() == null)
+            return false;
+        glasscam.cam.apis.basecamera.modules.ModuleInterface module = camera.getModuleHandler().getCurrentModule();
+        if (module == null || !module.isCaptureRunning())
+            return false;
+        if (stopRecordingToast != null)
+            stopRecordingToast.cancel();
+        stopRecordingToast = android.widget.Toast.makeText(this, R.string.stop_recording_first, android.widget.Toast.LENGTH_SHORT);
+        stopRecordingToast.show();
+        return true;
+    }
+
+    /** The "Stop recording first" toast on screen, so a second BACK replaces it instead of queueing another. */
+    private android.widget.Toast stopRecordingToast;
 
     /** True when the settings page was showing and has been sent away. */
     private boolean closeSettingsIfOpen() {

@@ -46,6 +46,15 @@ public interface ModuleInterface extends WorkFinishEvents
     boolean IsWorking();
 
     /**
+     * True while a recording or a capture series is under way: a video recording, an interval
+     * run, or a burst/bracket series (also between its frames, when IsWorking() is briefly false).
+     * BACK is refused while this is true, so leaving the app cannot cut a capture short.
+     */
+    default boolean isCaptureRunning() {
+        return false;
+    }
+
+    /**
      * Set the low storage flag
      */
     void IsLowStorage( Boolean x);

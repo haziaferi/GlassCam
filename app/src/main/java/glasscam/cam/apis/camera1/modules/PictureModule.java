@@ -143,6 +143,7 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
     {
         super.InitModule();
         Log.d(TAG,"InitModule");
+        waitForPicture = false;
         changeCaptureState(CaptureStates.image_capture_stop);
         if (cameraUiWrapper.getParameterHandler() == null)
             return;

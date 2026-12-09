@@ -34,8 +34,8 @@ android {
     compileSdk 36
     defaultConfig {
         minSdkVersion 30
-        versionCode 306
-        versionName '4.3.106'
+        versionCode 307
+        versionName '4.3.107'
         targetSdk 36
         applicationId "com.hazia.glasscam"
         externalNativeBuild {

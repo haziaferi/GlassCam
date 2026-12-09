@@ -83,6 +83,9 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     protected List<BaseHolder> filesSaved;
 
     private boolean isBurstCapture = false;
+    // a burst or bracket series from takePicture() until its capture cycle is done; isWorking
+    // drops between frames, so it can't say whether the series is still running
+    private volatile boolean seriesRunning = false;
 
     private final int max_images = 5;
     private static final long FREE_IMAGE_WAIT_MS = 10000;
@@ -149,6 +152,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
     {
         super.InitModule();
         Log.d(TAG, "InitModule");
+        seriesRunning = false;
         changeCaptureState(CaptureStates.image_capture_stop);
         captureController = getCaptureController();
         cameraUiWrapper.getParameterHandler().get(SettingKeys.M_BURST).setIntValue(0, true);
@@ -375,6 +379,7 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         BurstCounter.resetImagesCaptured();
         BurstCounter.setBurstCount(Integer.parseInt(parameterHandler.get(SettingKeys.M_BURST).getStringValue()));
         isBurstCapture = BurstCounter.getBurstCount() > 1;
+        seriesRunning = isBurstCapture;
         onStartTakePicture();
 
         if (settingsManager.hasCamera2Features() && (cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -563,8 +568,14 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         }
     }
 
+    @Override
+    public boolean isCaptureRunning() {
+        return seriesRunning;
+    }
+
     private void onSesssionRdy()
     {
+        seriesRunning = false;
         Log.d(TAG, "onSessionRdy() ######################### Rdy to Start Preview, CAPTURE CYCLE DONE #####################");
 
         if (isContAutoFocus()) {

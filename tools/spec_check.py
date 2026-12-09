@@ -226,7 +226,8 @@ def check_S10():
     """[S-10] BACK closes the drawer on both the dispatcher and the key path"""
     src = read(jfile("ActivityGlassCamMain.java"))
     need("OnBackPressedCallback" in src and "closeSettingsIfOpen" in method_body(src, "handleOnBackPressed"), "gesture BACK does not close the drawer")
-    need("KEYCODE_BACK && closeSettingsIfOpen()" in method_body(src, "onKeyUp"), "the BACK key path bypasses closeSettingsIfOpen")
+    need(re.search(r"KEYCODE_BACK && \((?:refuseBackWhileCapturing\(\) \|\| )?closeSettingsIfOpen\(\)", method_body(src, "onKeyUp")),
+         "the BACK key path bypasses closeSettingsIfOpen")
 
 
 def check_S11():
@@ -744,6 +745,37 @@ def check_S42():
     auto = qcom.split("default:", 1)[1].split("break;", 1)[0]
     need("get(SettingKeys.FLASH_MODE)" in auto and "setStringValue" in auto,
          "leaving manual on Qualcomm no longer puts the user's flash choice back")
+
+
+def check_S43():
+    """[S-43] BACK during a recording, interval or bracket only shows a toast; at rest it exits"""
+    src = read(jfile("ActivityGlassCamMain.java"))
+    gesture = method_body(src, "handleOnBackPressed")
+    need("refuseBackWhileCapturing()" in gesture and gesture.index("refuseBackWhileCapturing()") < gesture.index("closeSettingsIfOpen()"),
+         "gesture BACK does not check for a running capture first")
+    key = method_body(src, "onKeyUp")
+    need(re.search(r"KEYCODE_BACK && \(refuseBackWhileCapturing\(\) \|\|", key), "the BACK key does not check for a running capture first")
+    refuse = method_body(src, "refuseBackWhileCapturing")
+    need("isCaptureRunning()" in refuse and "R.string.stop_recording_first" in refuse and ".show()" in refuse,
+         "refuseBackWhileCapturing does not ask the module, or does not toast")
+    need("stopRecordingToast.cancel()" in refuse, "repeated BACK presses queue one toast each")
+    need(re.search(r"default boolean isCaptureRunning\(\)\s*\{\s*return false;", read(jfile("ModuleInterface.java"))),
+         "ModuleInterface has no isCaptureRunning default")
+    # each module answers from the state that lasts the whole capture (IsWorking drops between frames)
+    for name, state in (("VideoModuleApi2.java", "return isRecording;"),
+                        ("AbstractVideoModule.java", "return isWorking;"),
+                        ("IntervalApi2.java", "intervalHandler.IsWorking()"),
+                        ("IntervalModuleCamera1.java", "intervalHandler.IsWorking()"),
+                        ("PictureModuleApi2.java", "return seriesRunning;"),
+                        ("BracketModule.java", "return waitForPicture;")):
+        need(state in method_body(read(jfile(name)), "isCaptureRunning"), f"{name}: isCaptureRunning does not read {state}")
+    pic = read(jfile("PictureModuleApi2.java"))
+    need("seriesRunning = isBurstCapture;" in method_body(pic, "takePicture"), "a burst/bracket series is not marked running")
+    need("seriesRunning = false;" in method_body(pic, "onSesssionRdy"), "a finished series stays marked running")
+    need("waitForPicture = false;" in method_body(read(jfile("PictureModule.java")), "InitModule"),
+         "Camera1: a bracket frame that came back empty keeps BACK refused until the app restarts")
+    for d in ("values", "values-it"):
+        need('name="stop_recording_first"' in read(os.path.join(R, d, "strings.xml")), f"{d}: stop_recording_first missing")
 
 
 def check_S44():
