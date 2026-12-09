@@ -100,6 +100,11 @@ public class BracketModule extends PictureModule {
         return isWorking;
     }
 
+    @Override
+    public boolean isCaptureRunning() {
+        return waitForPicture;
+    }
+
     //ModuleInterface END
 
     private void setExposureToCamera() {

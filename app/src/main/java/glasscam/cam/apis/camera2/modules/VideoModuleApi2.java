@@ -77,7 +77,7 @@ import glasscam.utils.VideoMediaProfile;
 @TargetApi(VERSION_CODES.LOLLIPOP)
 public class VideoModuleApi2 extends AbstractModuleApi2 {
     private final String TAG = VideoModuleApi2.class.getSimpleName();
-    private boolean isRecording;
+    private volatile boolean isRecording;
     /** Set by a stop that should bring the preview back once the recording session has closed. */
     private final AtomicBoolean restartPreviewOnClose = new AtomicBoolean();
     private boolean isLowStorage;
@@ -106,6 +106,11 @@ public class VideoModuleApi2 extends AbstractModuleApi2 {
     @Override
     public String ModuleName() {
         return name;
+    }
+
+    @Override
+    public boolean isCaptureRunning() {
+        return isRecording;
     }
 
     @Override

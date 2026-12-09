@@ -156,6 +156,11 @@ public class IntervalApi2 extends PictureModuleApi2 implements I_PreviewWrapper,
     }
 
     @Override
+    public boolean isCaptureRunning() {
+        return intervalHandler.IsWorking() || super.isCaptureRunning();
+    }
+
+    @Override
     public void IntervalCaptureIsDone() {
         // the run ended on its own: the next shutter press starts a new one instead of "stopping"
         module_isWorking = false;

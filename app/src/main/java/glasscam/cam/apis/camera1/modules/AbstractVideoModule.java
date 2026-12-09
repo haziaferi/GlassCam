@@ -122,6 +122,11 @@ public abstract class AbstractVideoModule extends ModuleAbstract<Camera1> implem
     }
 
     @Override
+    public boolean isCaptureRunning() {
+        return isWorking;
+    }
+
+    @Override
     public void IsLowStorage(Boolean x) {
         isLowStorage = x;
     }

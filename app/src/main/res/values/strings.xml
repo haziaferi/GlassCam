@@ -25,6 +25,7 @@
     <string name="setting_mtkaov_description">All on Video</string>
     <string name="setting_mtkaov_header">AoV Mode:</string>
 
+    <string name="stop_recording_first">Stop recording first</string>
     <string name="camera_permission_denied_settings">Camera permission was denied. Enable it from Settings &#9656; Apps &#9656; GlassCam &#9656; Permissions to use the camera.</string>
     <string name="setting_physicalcamera_description">Pin capture to one physical lens instead of the logical camera\'s automatic fusion. "Auto" restores default behavior.</string>
     <string name="setting_physicalcamera_header">Physical Camera:</string>

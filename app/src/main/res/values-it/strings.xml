@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="stop_recording_first">Interrompi prima la registrazione</string>
     <string name="settings_value_back">‹ Indietro</string>
     <string name="antibanding_50hz">50 Hz</string>
     <string name="antibanding_60hz">60 Hz</string>

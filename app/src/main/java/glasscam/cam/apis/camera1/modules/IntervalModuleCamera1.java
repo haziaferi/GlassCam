@@ -92,6 +92,11 @@ public class IntervalModuleCamera1 extends PictureModule implements IntervalHand
     }
 
     @Override
+    public boolean isCaptureRunning() {
+        return intervalHandler.IsWorking() || super.isWorking;
+    }
+
+    @Override
     public void IntervalCaptureIsDone() {
         BaseHolder[] file = new BaseHolder[files.size()];
         files.toArray(file);
