@@ -18,7 +18,7 @@ public class IntervalModuleCamera1 extends PictureModule implements IntervalHand
 
     protected final IntervalHandler intervalHandler;
     protected   final String TAG  = IntervalApi2.class.getSimpleName();
-    private boolean module_isWorking;
+    private volatile boolean module_isWorking;
     private final List<BaseHolder> files =new ArrayList<BaseHolder>();
 
     public IntervalModuleCamera1(Camera1 cameraUiWrapper, Handler mBackgroundHandler, Handler mainHandler) {
@@ -93,11 +93,14 @@ public class IntervalModuleCamera1 extends PictureModule implements IntervalHand
 
     @Override
     public boolean isCaptureRunning() {
-        return intervalHandler.IsWorking() || super.isWorking;
+        // C24: a single frame's isWorking stays set when the camera refuses it, so it is not read here
+        return intervalHandler.IsWorking() || super.isCaptureRunning();
     }
 
     @Override
     public void IntervalCaptureIsDone() {
+        // C24: the run ended on its own: the next press starts a new one instead of "stopping" (as Camera2)
+        module_isWorking = false;
         BaseHolder[] file = new BaseHolder[files.size()];
         files.toArray(file);
         fireOnWorkFinish(file);

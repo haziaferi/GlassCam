@@ -1232,6 +1232,103 @@ def check_S64():
          "a stale fix is handed to the capture")
 
 
+def check_S65():
+    """[S-65] a Camera2 series stops on a shutter press after the frame in flight; a failed, unsent or throwing frame cannot leave it running"""
+    # review of #8: the shutter started a second series instead, and a failed frame left it marked running
+    pic = read(jfile("PictureModuleApi2.java"))
+    work = method_body(pic, "DoWork")
+    need(re.search(r"if \(seriesRunning\)\s*\{[^}]*stopSeriesRequested = true;", work)
+         and work.index("seriesRunning") < work.index("takePicture"), "a shutter press during a series does not stop it")
+    take = method_body(pic, "takePicture")
+    need("stopSeriesRequested = false;" in take and take.index("stopSeriesRequested = false;") < take.index("seriesRunning = isBurstCapture;"),
+         "a new series inherits an old stop request, or loses a press made as it starts")
+    need("filesSaved.clear();" in take, "a series whose last frame failed hands its files on with the next one")
+    finish = method_body(pic, "finishCapture")
+    need(re.search(r"if \(stopSeriesRequested\)\s*BurstCounter\.setBurstCount\(BurstCounter\.getImageCaptured\(\)\);", finish),
+         "a stopped series still takes its remaining frames")
+    need(re.search(r"catch \(NullPointerException ex\) \{[^}]*seriesRunning = false;", finish), "a frame that throws leaves the series running")
+    need("seriesRunning = false;" in method_body(pic, "onSesssionRdy") and "stopSeriesRequested = false;" in method_body(pic, "onSesssionRdy"),
+         "a finished series stays marked running or keeps its stop request")
+    still = method_body(pic, "captureStillPicture")
+    need(re.search(r"if \(!cameraUiWrapper\.captureSessionHandler\.StartImageCapture\(captureController\)\)\s*\{[^}]*"
+                   r"stopSeriesRequested = true;\s*mBackgroundHandler\.post\(\(\) -> \{\s*finishCapture\(\);", still),
+         "a frame that was never sent leaves the series waiting for a callback (or ends it nested in a bracket's finishCapture)")
+    failed = method_body(pic, "onCaptureFailed")
+    need(re.search(r"if \(flushed\)\s*return;\s*finishCapture\(\);\s*internalFireOnWorkFailed\(\);", failed),
+         "a failed frame does not end its capture, hand the burst on, or a flushed one can end the next capture")
+    ctrl = read(jfile("CaptureController.java"))
+    need("rdyToSaveImg.onCaptureFailed(failure.getReason() == CaptureFailure.REASON_FLUSHED);" in method_body(ctrl, "onCaptureFailed"),
+         "the capture callback ignores a failed frame, or does not say it was flushed")
+    need(re.search(r"public boolean StartImageCapture\(", read(jfile("CaptureSessionHandler.java"))), "StartImageCapture does not say whether it sent the frame")
+    need("BurstCounter.getImageCaptured() >= BurstCounter.getBurstCount()" in method_body(read(jfile("AeBracketApi2.java")), "finishCapture"),
+         "a stopped AE bracket does not give the AE mode back")
+
+
+def check_S66():
+    """[S-66] a recording the recorder ends by itself is stopped the normal way"""
+    vid = read(jfile("VideoModuleApi2.java"))
+    prep = method_body(vid, "startPreviewVideo")
+    err = prep.split("setErrorListener", 1)[1].split("setInfoListener", 1)[0]
+    need("recorderEndedRecording();" in err, "Camera2: a recorder error leaves the recording marked running")
+    info = prep.split("setInfoListener", 1)[1]
+    need(re.search(r"MAX_DURATION_REACHED\)\s*\{[^}]*recorderEndedRecording\(\);", info),
+         "Camera2: the maximum duration ends the recording but not its state")
+    need("recordnextFile" not in vid, "Camera2: the pre-Android-8 roll-over (dead at minSdk 30) is still the duration path")
+    ended = method_body(vid, "recorderEndedRecording")
+    need(re.search(r"if \(isRecording\)\s*stopRecording\(true\);", ended), "Camera2: the recorder's own end does not go through stopRecording")
+    v1 = read(jfile("AbstractVideoModule.java"))
+    err1 = method_body(v1, "prepareRecorder").split("setErrorListener", 1)[1].split("});", 1)[0]
+    need("endRecording();" in err1, "Camera1: a recorder error leaves the recording marked running")
+    end1 = method_body(v1, "endRecording")
+    need(all(s in end1 for s in ("isWorking = false;", "recorder.reset();", "fireOnWorkFinish(", "sendStopToUi();")),
+         "Camera1: an ended recording is not cleared, freed and reported")
+    need("endRecording();" in method_body(v1, "stopRecording"), "Camera1: a stop and a recorder error end the recording differently")
+
+
+def check_S67():
+    """[S-67] Camera1: a burst counts as running; a refused or empty picture ends the burst or bracket; an interval run that ends lets the next press start"""
+    pic = read(jfile("PictureModule.java"))
+    need(re.search(r"return isBurstCapture && waitForPicture;", method_body(pic, "isCaptureRunning")), "Camera1: a burst does not count as running")
+    need(re.search(r"protected volatile boolean waitForPicture;", pic) and re.search(r"private volatile boolean isBurstCapture", pic),
+         "Camera1: the capture flags BACK reads are not volatile")
+    need(re.search(r"if \(!cameraHolder\.TakePicture\(PictureModule\.this\)\)\s*captureRefused\(\);", method_body(pic, "DoWork")),
+         "Camera1: a refused picture leaves the capture running")
+    refused = method_body(pic, "captureRefused")
+    need(all(s in refused for s in ("isWorking = false;", "waitForPicture = false;", "isBurstCapture = false;", "image_capture_stop")),
+         "Camera1: captureRefused does not clear the capture")
+    taken = method_body(pic, "onPictureTaken")
+    need(re.search(r"if\s*\(data == null\)\s*\{[^}]*--burstcount <= 0\)\s*endCapture\(\);", taken), "Camera1: an empty picture never ends its burst")
+    need(re.search(r"public boolean TakePicture\(", read(jfile("CameraHolder.java"))), "Camera1: TakePicture does not say whether the camera took it")
+    br = read(jfile("BracketModule.java"))
+    need(len(re.findall(r"if \(!cameraHolder\.TakePicture\(BracketModule\.this\)\)\s*captureRefused\(\);", br)) == 2,
+         "Camera1: a refused bracket frame leaves the bracket running")
+    need(re.search(r"if \(data == null\)\s*\{[^}]*captureRefused\(\);", method_body(br, "onPictureTaken")), "Camera1: an empty bracket frame leaves the bracket running")
+    need("setExposureToCamera();" in method_body(br, "captureRefused"), "Camera1: an ended bracket keeps its last exposure step")
+    need(re.search(r"if \(!cameraHolder\.TakePicture\(PictureModuleMTK\.this\)\)\s*captureRefused\(\);", read(jfile("PictureModuleMTK.java"))),
+         "MTK: a refused picture leaves the module working")
+    # second review of #8: a press during a capture got a refused picture whose captureRefused ended the capture in flight
+    for name, src in (("PictureModule", pic), ("BracketModule", br), ("PictureModuleMTK", read(jfile("PictureModuleMTK.java")))):
+        need(re.search(r"mBackgroundHandler\.post\(\(\) -> \{\s*(?://[^\n]*\s*)*if \(waitForPicture\) \{[^}]*return;", method_body(src, "DoWork")),
+             f"{name}: a press during a capture can end the one in flight")
+    iv = read(jfile("IntervalModuleCamera1.java"))
+    need("module_isWorking = false;" in method_body(iv, "IntervalCaptureIsDone"), "Camera1: after a run ends by itself the next press only 'stops' it")
+    need("intervalHandler.IsWorking() || super.isCaptureRunning()" in method_body(iv, "isCaptureRunning"),
+         "Camera1: the interval counts a single frame's working flag as running")
+
+
+def check_S68():
+    """[S-68] BACK is refused only while the camera is open"""
+    refuse = method_body(read(jfile("ActivityGlassCamMain.java")), "refuseBackWhileCapturing")
+    need(re.search(r"!camera\.isCameraOpen\(\)\)\s*return false;", refuse), "a closed or failed camera keeps BACK refused")
+    # second review of #8: Camera1's error callback only logged, so its camera stayed "open"
+    holder = read(jfile("CameraHolder.java"))
+    open1 = method_body(holder, "OpenCamera")
+    need(re.search(r"cameraError = false;\s*mCamera\.setErrorCallback\(\(error, camera1\) -> \{[^}]*cameraError = true;", open1),
+         "Camera1: a camera error is not remembered (or a reopened camera keeps an old one)")
+    need(re.search(r"return cameraIsOpen && !\(cameraHolder != null && cameraHolder\.hasCameraError\(\)\);",
+                   method_body(read(jfile("Camera1.java")), "isCameraOpen")), "Camera1: a camera that reported an error still counts as open")
+
+
 # --------------------------------------------------------------------------------------------
 
 def main():

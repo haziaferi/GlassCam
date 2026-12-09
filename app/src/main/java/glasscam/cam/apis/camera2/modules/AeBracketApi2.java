@@ -121,7 +121,8 @@ public class AeBracketApi2 extends PictureModuleApi2
     protected void finishCapture() {
         super.finishCapture();
         Log.d(TAG,"imagecount:" +BurstCounter.getImageCaptured());
-        if (BurstCounter.getImageCaptured() == 3) {
+        // C24: >= the count, not == 3, so a bracket stopped early (count shrunk) also gives AE back
+        if (BurstCounter.getImageCaptured() >= BurstCounter.getBurstCount()) {
             if (aeWasOn && parameterHandler.get(SettingKeys.EXPOSURE_MODE) != null)
                 parameterHandler.get(SettingKeys.EXPOSURE_MODE).setStringValue(GlassCamApplication.getContext().getString(R.string.on),true);
 

@@ -188,8 +188,9 @@ public abstract class AbstractVideoModule extends ModuleAbstract<Camera1> implem
             recorder.setRecordingFile(tosave);
             recorder.setErrorListener((mr, what, extra) -> {
                 Log.e("MediaRecorder", "ErrorCode: " + what + " Extra: " + extra);
-                changeCaptureState(CaptureStates.video_recording_stop);
-                ((CameraHolder) cameraUiWrapper.getCameraHolder()).GetCamera().lock();
+                // C24: the recorder has stopped; until 4.3.107 the recording stayed marked running.
+                // Ended as a normal stop does, without recorder.stop() (it throws after an error).
+                endRecording();
             });
 
 
@@ -270,22 +271,28 @@ public abstract class AbstractVideoModule extends ModuleAbstract<Camera1> implem
         }
         finally
         {
-            cameraUiWrapper.getCameraHolder().GetCamera().lock();
-            recorder.reset();
-            isWorking = false;
-            try {
-                if (VERSION.SDK_INT > VERSION_CODES.KITKAT && fileDescriptor != null) {
-                    fileDescriptor.close();
-                    fileDescriptor = null;
-                }
-            } catch (IOException e1) {
-                Log.WriteEx(e1);
-            }
-            // report the Uri the recorder wrote to; new File(mediaSavePath) is only the name source
-            BaseHolder saved = recorder.getRecordingHolder();
-            fireOnWorkFinish(saved != null ? saved : new FileHolder(new File(mediaSavePath), settingsManager.GetWriteExternal()));
-            sendStopToUi();
+            endRecording();
         }
+    }
+
+    /** The recording is over (stopped, or ended by a recorder error, C24): free it and report its file. */
+    private void endRecording()
+    {
+        cameraUiWrapper.getCameraHolder().GetCamera().lock();
+        recorder.reset();
+        isWorking = false;
+        try {
+            if (VERSION.SDK_INT > VERSION_CODES.KITKAT && fileDescriptor != null) {
+                fileDescriptor.close();
+                fileDescriptor = null;
+            }
+        } catch (IOException e1) {
+            Log.WriteEx(e1);
+        }
+        // report the Uri the recorder wrote to; new File(mediaSavePath) is only the name source
+        BaseHolder saved = recorder.getRecordingHolder();
+        fireOnWorkFinish(saved != null ? saved : new FileHolder(new File(mediaSavePath), settingsManager.GetWriteExternal()));
+        sendStopToUi();
     }
 
     @Override

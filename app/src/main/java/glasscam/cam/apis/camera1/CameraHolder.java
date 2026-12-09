@@ -84,6 +84,15 @@ public class CameraHolder extends CameraHolderAbstract implements CameraHolderIn
         return setPreviewSurfaceMethod != null;
     }
 
+    /** Set by the camera's error callback, cleared when it is opened again (C24). */
+    private volatile boolean cameraError;
+
+    /** Whether the open camera has reported an error since it was opened (C24). */
+    public boolean hasCameraError()
+    {
+        return cameraError;
+    }
+
     /**
      * Opens the Camera
      * @param camera the camera to open
@@ -96,7 +105,12 @@ public class CameraHolder extends CameraHolderAbstract implements CameraHolderIn
         {
             Log.d(TAG, "open camera");
             mCamera = Camera.open(camera);
-            mCamera.setErrorCallback((error, camera1) -> Log.e(TAG, "Error:" + error));
+            cameraError = false;
+            mCamera.setErrorCallback((error, camera1) -> {
+                Log.e(TAG, "Error:" + error);
+                // C24: server died or evicted: the camera is gone until it is opened again
+                cameraError = true;
+            });
             fireCameraOpen();
             return true;
 
@@ -229,15 +243,18 @@ public class CameraHolder extends CameraHolderAbstract implements CameraHolderIn
 
     }
 
-    public void TakePicture(PictureCallback picture)
+    /** @return whether the camera took the request; when it did not, no picture will come (C24) */
+    public boolean TakePicture(PictureCallback picture)
     {
         try {
             mCamera.takePicture(null, null, picture);
+            return true;
         }
         catch (RuntimeException ex)
         {
             userMessageHandler.sendMSG("Picture Taking failed, What a Terrible Failure!!",false);
             Log.WriteEx(ex);
+            return false;
         }
     }
 

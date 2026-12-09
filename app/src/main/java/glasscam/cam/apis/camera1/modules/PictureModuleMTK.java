@@ -59,6 +59,11 @@ public class PictureModuleMTK extends PictureModule
     public void DoWork()
     {
         mBackgroundHandler.post(() -> {
+            // C24: a second tap's refused picture would end the one in flight (captureRefused)
+            if (waitForPicture) {
+                Log.d(TAG, "a picture is in flight, skip it");
+                return;
+            }
             if (settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get())
                 cameraHolder.SetLocation(locationManager.getCurrentLocation());
 
@@ -72,7 +77,8 @@ public class PictureModuleMTK extends PictureModule
             }
             isWorking = true;
             changeCaptureState(CaptureStates.image_capture_start);
-            cameraHolder.TakePicture(PictureModuleMTK.this);
+            if (!cameraHolder.TakePicture(PictureModuleMTK.this))
+                captureRefused();
         });
 
 

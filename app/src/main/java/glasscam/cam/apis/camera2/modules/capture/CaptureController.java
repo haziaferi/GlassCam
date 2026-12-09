@@ -1,6 +1,7 @@
 package glasscam.cam.apis.camera2.modules.capture;
 
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.TotalCaptureResult;
 import android.os.Build;
@@ -72,5 +73,12 @@ public class CaptureController extends CameraCaptureSession.CaptureCallback
             }
         }
         rdyToSaveImg.onRdyToSaveImg();
+    }
+
+    /** C24: without this a failed frame never ended its capture, so a series stayed marked running. */
+    @Override
+    public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
+        Log.d(TAG, "onCaptureFailed reason:" + failure.getReason() + " imageCaptured:" + failure.wasImageCaptured());
+        rdyToSaveImg.onCaptureFailed(failure.getReason() == CaptureFailure.REASON_FLUSHED);
     }
 }

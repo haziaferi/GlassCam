@@ -63,9 +63,10 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
     private final String TAG = PictureModule.class.getSimpleName();
     private int burstcount;
     protected CameraHolder cameraHolder;
-    protected boolean waitForPicture;
+    // volatile: BACK reads them on the main thread (C13, C24)
+    protected volatile boolean waitForPicture;
     protected long startcapturetime;
-    private boolean isBurstCapture = false;
+    private volatile boolean isBurstCapture = false;
     protected PreviewController previewController;
     protected ImageManager imageManager;
 
@@ -105,6 +106,12 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
         }
 
         mBackgroundHandler.post(() -> {
+            // C24: a quick second tap posts a second run; the camera would refuse its picture, and
+            // captureRefused would then end the capture still in flight
+            if (waitForPicture) {
+                Log.d(TAG, "a picture is in flight, skip it");
+                return;
+            }
             isWorking = true;
             String picformat = cameraUiWrapper.getParameterHandler().get(SettingKeys.PICTURE_FORMAT).getStringValue();
             Log.d(TAG,"startWork:picformat:" + picformat);
@@ -133,9 +140,33 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
             if (settingsManager.getGlobal(SettingKeys.LOCATION_MODE).get())
                 cameraHolder.SetLocation(locationManager.getCurrentLocation());
             startcapturetime =new Date().getTime();
-            cameraHolder.TakePicture(PictureModule.this);
+            if (!cameraHolder.TakePicture(PictureModule.this))
+                captureRefused();
             Log.d(TAG,"TakePicture");
         });
+    }
+
+    @Override
+    public boolean isCaptureRunning() {
+        // C24: a burst counts as running (C13); a single picture does not
+        return isBurstCapture && waitForPicture;
+    }
+
+    /** C24: the camera refused the picture, so none will come: the capture is over. */
+    protected void captureRefused() {
+        isWorking = false;
+        waitForPicture = false;
+        isBurstCapture = false;
+        changeCaptureState(CaptureStates.image_capture_stop);
+    }
+
+    /** The capture (one picture, or the whole burst) is over. */
+    protected void endCapture() {
+        isWorking = false;
+        waitForPicture = false;
+        isBurstCapture = false;
+        startPreview();
+        changeCaptureState(CaptureStates.image_capture_stop);
     }
 
     @Override
@@ -228,8 +259,12 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
         if (settingsManager.getGlobal(SettingKeys.PLAY_SHUTTER_SOUND).get())
             soundPlayer.play();
         Log.d(this.TAG, "onPictureTaken " + Thread.currentThread().getName());
-        if(data == null)
+        if(data == null) {
+            // C24: an empty picture still ends its frame; until 4.3.107 the burst waited for it forever
+            Log.d(this.TAG, "onPictureTaken: no data");
+            if (waitForPicture && --burstcount <= 0) endCapture();
             return;
+        }
         Log.d(this.TAG, "onPictureTaken():"+data.length);
         if (!waitForPicture)
         {
@@ -244,13 +279,7 @@ public class PictureModule extends ModuleAbstract<Camera1> implements Camera.Pic
         saveImage(data,picFormat);
         //Handel Burst capture
         if (burstcount == 0)
-        {
-            isWorking = false;
-            waitForPicture = false;
-            isBurstCapture = false;
-            startPreview();
-            changeCaptureState(CaptureStates.image_capture_stop);
-        }
+            endCapture();
     }
 
     protected void startPreview()

@@ -579,12 +579,14 @@ public class CaptureSessionHandler
         }
     }
 
-    public void StartImageCapture(CameraCaptureSession.CaptureCallback listener)
+    /** @return whether the frame was sent; when it was not, no callback will come for it (C24) */
+    public boolean StartImageCapture(CameraCaptureSession.CaptureCallback listener)
     {
         Log.d(TAG,"StartImageCapture");
         try {
 
             mCaptureSession.capture(mImageCaptureRequestBuilder.build(),listener,sharedCameraBackground);
+            return true;
         } catch (CameraAccessException ex) {
             Log.WriteEx(ex);
         }catch (IllegalArgumentException ex)
@@ -599,6 +601,7 @@ public class CaptureSessionHandler
         {
             Log.WriteEx(ex);
         }
+        return false;
     }
 
 

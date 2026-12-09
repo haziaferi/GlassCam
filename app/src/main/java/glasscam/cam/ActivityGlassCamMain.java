@@ -299,6 +299,9 @@ public class ActivityGlassCamMain extends ActivityAbstract
                 cameraApiManager == null ? null : cameraApiManager.getCamera();
         if (camera == null || camera.getModuleHandler() == null)
             return false;
+        // C24: a camera error or disconnect closes the camera without tearing the module down
+        if (!camera.isCameraOpen())
+            return false;
         glasscam.cam.apis.basecamera.modules.ModuleInterface module = camera.getModuleHandler().getCurrentModule();
         if (module == null || !module.isCaptureRunning())
             return false;
