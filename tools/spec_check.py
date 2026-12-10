@@ -743,7 +743,9 @@ def check_S42():
     manual = qcom.split("case manual:", 1)[1].split("case iso_priority:", 1)[0]
     need("CaptureRequest.FLASH_MODE_OFF" in manual, "Qualcomm's manual mode leaves the flash armed")
     auto = qcom.split("default:", 1)[1].split("break;", 1)[0]
-    need("get(SettingKeys.FLASH_MODE)" in auto and "setStringValue" in auto,
+    # since 4.3.108 auto and both priority modes share autoExposureOn (C25, S-69)
+    on = method_body(qcom, "autoExposureOn")
+    need("autoExposureOn();" in auto and "get(SettingKeys.FLASH_MODE)" in on and "setStringValue" in on,
          "leaving manual on Qualcomm no longer puts the user's flash choice back")
 
 
@@ -1332,6 +1334,131 @@ def check_S68():
          "Camera1: a camera error is not remembered (or a reopened camera keeps an old one)")
     need(re.search(r"return cameraIsOpen && !\(cameraHolder != null && cameraHolder\.hasCameraError\(\)\);",
                    method_body(read(jfile("Camera1.java")), "isCameraOpen")), "Camera1: a camera that reported an error still counts as open")
+
+
+def check_S69():
+    """[S-69] Qualcomm ISO and shutter priority run with auto exposure on, as auto does"""
+    # audit D4: after a full manual exposure, the priority modes kept CONTROL_AE_MODE_OFF and the manual shutter
+    qc = read(jfile("AeManagerCamera2Qcom.java"))
+    body = method_body(qc, "setAeMode")
+    cases = re.split(r"\bcase (\w+):|\bdefault:", body)
+    # re.split with one group: [pre, name1, text1, name2, text2, ..., None(default), text]
+    seg = {(cases[i] or "default"): cases[i + 1] for i in range(1, len(cases) - 1, 2)}
+    for name in ("iso_priority", "shutter_priority", "default"):
+        need("autoExposureOn();" in seg.get(name, ""), f"{name} does not turn auto exposure back on")
+    need("autoExposureOn();" not in seg.get("manual", "x autoExposureOn();"), "manual turns auto exposure on")
+    on = method_body(qc, "autoExposureOn")
+    need(all(s in on for s in ("CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON",
+                               "exposureCompensation.setViewState(AbstractParameter.ViewState.Enabled);",
+                               "flash.setStringValue(flash.getStringValue(), true);")),
+         "auto exposure comes back without AE on, exposure compensation or the chosen flash")
+
+
+def check_S70():
+    """[S-70] the AE precapture and AF triggers go out with one frame and the preview request is back to IDLE after it"""
+    # audit D5: START stayed in the preview request (and, after a metering tap, in the still request)
+    csh = read(jfile("CaptureSessionHandler.java"))
+    send = method_body(csh, "sendTriggers")
+    need(send and send.index("CONTROL_AE_PRECAPTURE_TRIGGER_START") < send.index("capture();") < send.index("CONTROL_AE_PRECAPTURE_TRIGGER_IDLE")
+         and send.index("CONTROL_AF_TRIGGER_START") < send.index("capture();") < send.index("CONTROL_AF_TRIGGER_IDLE"),
+         "a trigger is not START for one capture and IDLE after it")
+    need("sendTriggers(true, false);" in method_body(csh, "StartAePrecapture"), "StartAePrecapture leaves START in the preview request")
+    need("PRECAPTURE_TRIGGER" not in re.sub(r"//[^\n]*", "", method_body(csh, "setMeteringArea")),
+         "a metering tap puts a precapture trigger in the repeating requests")
+    focus = method_body(csh, "SetFocusArea")
+    hs = focus.split("else", 1)[0] if "isHighSpeedSession" in focus else ""
+    need("CONTROL_AF_TRIGGER_IDLE" in hs[hs.find("captureBurst"):], "a high-speed focus tap leaves AF_TRIGGER_START in the preview request")
+    pic = read(jfile("PictureModuleApi2.java"))
+    need("_TRIGGER_START" not in pic and "sendTriggers(aeOn, waitForAf);" in method_body(pic, "startPreCapture"),
+         "the still's precapture sets a trigger the preview request keeps")
+
+
+def check_S71():
+    """[S-71] a still waits only for what it started: no AE wait with AE off, an AF wait only under continuous AF"""
+    # audit D9: with AE off and AF on, every photo sat out the 1 s precapture timeout
+    pic = read(jfile("PictureModuleApi2.java"))
+    take = method_body(pic, "takePicture")
+    need(re.search(r"if \(\(settingsManager\.hasCamera2Features\(\) && aeOn\)\s*\|\|", take) and "startPreCapture(aeOn);" in take,
+         "the precapture condition no longer says what it means")
+    pre = method_body(pic, "startPreCapture")
+    need("(!aeOn || aeAfLocker.getAeLock())" in pre and "(!waitForAf || aeAfLocker.getAfLock())" in pre,
+         "a still with AE off waits for an AE lock that cannot come")
+    need(not re.search(r"\(aeAfLocker\.getAeLock\(\) \|\| hitTimeoutLocked\(\)\)", pre), "an AE-only wait is back")
+    cb = read(jfile("CameraValuesChangedCaptureCallback.java"))
+    flash_case = cb.partition("case CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED:")[2].partition("break;")[0]
+    need("aeAfLocker.setAeLocked(true);" in flash_case, "an AE that settles on flash-required never ends the wait")
+
+
+def check_S72():
+    """[S-72] a tap focuses and meters where the finger is: placed on the drawn preview, a left/top/width/height rectangle inside the array"""
+    # audit D6
+    fih = read(jfile("FocusImageHandler.java"))
+    to = method_body(fih, "toPreview")
+    need(all(s in to for s in ("getDrawnLeft()", "getDrawnTop()", "getDrawnWidth()", "getDrawnHeight()",
+                               "float nx = (x - left) / dw;", "float ny = (y - top) / dh;")),
+         "a tap is not placed on the frame as drawn")
+    # review of batch 3: the normal preview fits the frame inside a view that fills its parent, and the
+    # GL view is centred against the real display, so each preview says where it drew the frame
+    normal = read(jfile("NormalPreview.java"))
+    need("float w = Math.min(vw, vh * aspect);" in method_body(normal, "fitted") and "fitted()[0]" in method_body(normal, "getDrawnWidth"),
+         "the normal preview reports its view, not the fitted frame")
+    need("glPreview.getDrawnLeft()" in method_body(read(jfile("OpenGLPreview.java")), "getDrawnLeft"),
+         "the GL preview's left edge is not the margin scale() laid it out at")
+    pc = read(jfile("PreviewController.java"))
+    need("return getDrawnLeft();" in method_body(pc, "getMargineLeft") and "return getDrawnTop();" in method_body(pc, "getMargineTop"),
+         "the view's margins come from the stream's size again")
+    c1 = read(os.path.join(J, "glasscam", "cam", "apis", "camera1", "FocusHandler.java"))
+    need("getFocusRect((float) x / width, (float) y / height, width, height)" in method_body(c1, "SetMeteringAreas"),
+         "Camera1 metering takes pixels as fractions")
+    need("toPreview(x, y)" in method_body(fih, "OnClick") and "1/ vw" not in fih, "a tap is normalised by the view again")
+    drag = fih[fih.find("onAreaCHanged"):fih.find("OnAreaClick")]
+    need("toPreview(x, y)" in drag, "the metering drag passes raw pixels")
+    fh = read(os.path.join(J, "glasscam", "cam", "apis", "camera2", "FocusHandler.java"))  # Camera1 has one too
+    need("new MeteringRectangle(x_pos - focusSize, y_pos - focusSize, 2 * focusSize, 2 * focusSize," in method_body(fh, "translateScreenToCameraPos"),
+         "the rectangle gets right/bottom where width/height belong")
+    need("Math.max(focusSize, Math.min(in, max - focusSize))" in method_body(fh, "clamp"), "the clamp pushes a far edge outward")
+    need(re.search(r"translateScreenToCameraPos\(\(float\) x / width, \(float\) y / height\)", method_body(fh, "SetMeteringAreas")),
+         "Camera2 metering takes pixels as fractions")
+    gl = method_body(read(jfile("GLPreview.java")), "scale")
+    need("drawnLeft = layout.leftMargin;" in gl and "drawnWidth = layout.width;" in gl and "drawnHeight = layout.height;" in gl,
+         "the GL preview does not say where it is drawn")
+
+
+def check_S73():
+    """[S-73] GlassCam AE reads the preview's mean luma, 0..255"""
+    # audit U1: a per-pixel x1e6 sum wrapped after ~17 white pixels and was divided by the workgroup count
+    shader = read(os.path.join(ROOT, "app", "src", "main", "assets", "shader", "computeAvgLuma.csh"))
+    need("atomicAdd(luma[0], uint(lum + 0.5));" in shader and "1000000" not in shader, "the shader's luma sum can wrap")
+    rend = read(jfile("MainRenderer.java"))
+    need("(float) (width / 16 * 16) * (float) (height / 16 * 16)" in rend and "1000000f" not in rend and "& 0xffffffffL" in rend,
+         "the luma sum is not divided by the pixels added")
+
+
+def check_S74():
+    """[S-74] RawToDng holds and fences the ExifInfo and GpsInfo it was given until WriteDNG returns"""
+    # audit N4: their finalizers free the native structs the writer points at
+    r = read(jfile("RawToDng.java"))
+    need("private ExifInfo exifInfo;" in r and "private GpsInfo gpsInfo;" in r, "RawToDng keeps only the native pointers")
+    need("exifInfo = exifData;" in method_body(r, "setExifData") and "gpsInfo = gps;" in method_body(r, "SetGpsData"),
+         "the EXIF or GPS object is not held")
+    w = r[r.find("boolean written = WriteDNG(byteBuffer);"):]
+    need(w and all(f"Reference.reachabilityFence({o});" in w for o in ("exifInfo", "gpsInfo", "opCode", "profile", "profile.matrixes")),
+         "nothing keeps an object whose finalizer frees what the writer reads alive through WriteDNG")
+    need("rawToDng.SetGpsData(gpsInfo);" in read(jfile("ImageSaveTask.java")), "the save hands over the GPS buffer without its owner")
+
+
+def check_S75():
+    """[S-75] the stacker writes the mean of every merged frame, with the first frame's illuminants"""
+    # audit N7: each frame was averaged with the running result, and the illuminants were swapped
+    stack = re.sub(r"//[^\n]*", "", read(os.path.join(NATIVE, "DngStacker.cpp")))
+    need("std::vector<uint32_t> sum(" in stack and "(sum[i] + merged / 2) / merged" in stack, "the stacked sample is not a mean")
+    need(not re.search(r"px = \(px \+", stack), "a running average is back")
+    need("return count == frame.size();" in stack and "|| bits != bitdeep)" in stack,
+         "a short frame, or one of another bit depth, is merged into the mean")
+    need(re.search(r"uint16_t illum1 = 21, illum2 = 17;", stack)
+         and "TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, &v)" in stack and "TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, &v)" in stack
+         and "TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, illum1);" in stack and "TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, illum2);" in stack,
+         "the stacker's illuminants are not the first frame's")
 
 
 # --------------------------------------------------------------------------------------------

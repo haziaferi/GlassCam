@@ -797,7 +797,27 @@ public class CaptureSessionHandler
 
     public void StartAePrecapture()
     {
-        SetPreviewParameter(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START,false);
+        sendTriggers(true, false);
+    }
+
+    /**
+     * C25: a trigger is one frame's request. START goes out with a single capture and the preview
+     * builder is back to IDLE after it; every later build() snapshots the builder, so until 4.3.108
+     * a START left in it restarted precapture (or AF) on the following frames (audit D5).
+     */
+    public void sendTriggers(boolean aePrecapture, boolean afStart)
+    {
+        if (mPreviewRequestBuilder == null)
+            return;
+        if (aePrecapture)
+            mPreviewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START);
+        if (afStart)
+            mPreviewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+        capture();
+        if (aePrecapture)
+            mPreviewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
+        if (afStart)
+            mPreviewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
     }
 
     public void SetFocusArea(MeteringRectangle[] value)
@@ -825,6 +845,8 @@ public class CaptureSessionHandler
             {
                 Log.WriteEx(ex);
             }
+            // C25: the burst carried START; the repeating burst built later must not
+            mPreviewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         }
         else {
             cameraBackroundValuesChangedListner.setWaitForFocusLock(true);
@@ -836,9 +858,9 @@ public class CaptureSessionHandler
 
     public void setMeteringArea(MeteringRectangle[] value)
     {
-        SetParameterRepeating(CaptureRequest.CONTROL_AE_REGIONS,value,false);
-        SetParameterRepeating(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START,true);
-        //SetParameterRepeating(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE,true);
+        // C25: AE meters the new regions by itself; until 4.3.108 a repeating PRECAPTURE_TRIGGER_START
+        // went into the preview and still requests here, so every later frame and still restarted precapture
+        SetParameterRepeating(CaptureRequest.CONTROL_AE_REGIONS,value,true);
     }
 
     public CaptureRequest getCaptureRequest()

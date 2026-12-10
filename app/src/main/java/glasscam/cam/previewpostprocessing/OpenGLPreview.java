@@ -155,6 +155,30 @@ public class OpenGLPreview implements Preview, TextureView.SurfaceTextureListene
         return preview_height;
     }
 
+    // C26: GLPreview.scale lays the GL view out at this size and left margin, from the top (it
+    // centres against the real display size, not the root view's, so the margin is read back)
+    @Override
+    public int getDrawnWidth() {
+        int w = glPreview.getDrawnWidth();
+        return w > 0 ? w : getViewWidth();
+    }
+
+    @Override
+    public int getDrawnHeight() {
+        int h = glPreview.getDrawnHeight();
+        return h > 0 ? h : getViewHeight();
+    }
+
+    @Override
+    public int getDrawnLeft() {
+        return glPreview.getDrawnWidth() > 0 ? glPreview.getDrawnLeft() : 0;
+    }
+
+    @Override
+    public int getDrawnTop() {
+        return 0;
+    }
+
     @Override
     public void setRotation(int width, int height, int rotation) {
         glPreview.setOrientation(rotation);

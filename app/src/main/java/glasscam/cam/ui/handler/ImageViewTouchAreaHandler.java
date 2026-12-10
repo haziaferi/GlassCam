@@ -128,9 +128,10 @@ public class ImageViewTouchAreaHandler implements OnTouchListener
                 int yd = getDistance(startY, (int) dify);
 
                 if (allowDrag) {
-                    if (event.getX() - difx > previewController.getMargineLeft() && event.getX() - difx + imageView.getWidth() < previewController.getMargineLeft() + previewController.getViewWidth())
+                    // C26: the area stays on the frame as drawn
+                    if (event.getX() - difx > previewController.getMargineLeft() && event.getX() - difx + imageView.getWidth() < previewController.getMargineLeft() + previewController.getDrawnWidth())
                         imageView.setX(event.getX() - difx);
-                    if (event.getY() - dify > previewController.getMargineTop() && event.getY() - dify + imageView.getHeight() < previewController.getMargineTop() + previewController.getViewHeight())
+                    if (event.getY() - dify > previewController.getMargineTop() && event.getY() - dify + imageView.getHeight() < previewController.getMargineTop() + previewController.getDrawnHeight())
                         imageView.setY(event.getY() - dify);
                     /*
       distance in pixel? to move bevor it gets detected as move

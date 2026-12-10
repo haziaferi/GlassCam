@@ -69,25 +69,33 @@ public class AeManagerCamera2Qcom extends AeManagerCamera2 {
                     cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequest.SENSOR_EXPOSURE_TIME,exposuretime,true);
                 break;
             case iso_priority:
+                autoExposureOn();
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_use_iso_value,isoVal ,true);
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_select_priority, CaptureRequestQcom.ExposureTimePriority_OFF,true);
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_use_iso_exp_priority, CaptureRequestQcom.IsoPriority_ON,true);
                 break;
             case shutter_priority:
+                autoExposureOn();
                 applyExpotime();
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_select_priority, CaptureRequestQcom.ExposureTimePriority_ON,true);
                 break;
             default:
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_select_priority, CaptureRequestQcom.ExposureTimePriority_OFF,true);
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_use_iso_exp_priority, CaptureRequestQcom.IsoPriority_OFF,true);
-                exposureCompensation.setViewState(AbstractParameter.ViewState.Enabled);
-                cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON,true);
-                // the flash state is an AE mode too: put the user's choice back, as AeManagerCamera2.setToAuto does
-                ParameterInterface flash = cameraWrapperInterface.getParameterHandler().get(SettingKeys.FLASH_MODE);
-                if (flash != null && settingsManager.get(SettingKeys.FLASH_MODE).isSupported())
-                    flash.setStringValue(flash.getStringValue(), true);
+                autoExposureOn();
                 break;
         }
+    }
+
+    // C25: auto and both priority modes run with auto exposure on; until 4.3.108 only auto turned
+    // it back on, so leaving manual for a priority mode kept AE off and the manual shutter (audit D4)
+    private void autoExposureOn() {
+        exposureCompensation.setViewState(AbstractParameter.ViewState.Enabled);
+        cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON,true);
+        // the flash state is an AE mode too: put the user's choice back, as AeManagerCamera2.setToAuto does
+        ParameterInterface flash = cameraWrapperInterface.getParameterHandler().get(SettingKeys.FLASH_MODE);
+        if (flash != null && settingsManager.get(SettingKeys.FLASH_MODE).isSupported())
+            flash.setStringValue(flash.getStringValue(), true);
     }
 
     private void applyExpotime() {

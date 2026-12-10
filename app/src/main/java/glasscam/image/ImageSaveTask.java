@@ -215,7 +215,7 @@ public class ImageSaveTask extends ImageTask
         if (location != null)
         {
             GpsInfo gpsInfo = new GpsInfo(location);
-            rawToDng.SetGpsData(gpsInfo.getByteBuffer());
+            rawToDng.SetGpsData(gpsInfo);
         }
         ExifInfo info = new ExifInfo(mISO,flash,exposureTime,focal,fnum,expoindex,"",orientation+"");
         rawToDng.setExifData(info);

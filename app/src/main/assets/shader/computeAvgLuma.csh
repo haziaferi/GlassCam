@@ -13,9 +13,9 @@ void main() {
         uint green = uint(texColor.g * 255.0);
         uint blue = uint(texColor.b * 255.0);
         float lum = ((0.21260 * float(red)) + (0.71520 * float(green)) + (0.0722 * float(blue)));
-        // division by total pixel count done once in Java after accumulation
-        uint l = uint(lum * 1000000.) ;
-        atomicAdd(luma[0], l);
+        // C26: each pixel adds its luma, 0..255; a 32-bit sum holds 16 MP of white. Java divides by
+        // the pixels added. (Until 4.3.108 a sum scaled by a million wrapped after about 17 white pixels.)
+        atomicAdd(luma[0], uint(lum + 0.5));
     }
 
 }

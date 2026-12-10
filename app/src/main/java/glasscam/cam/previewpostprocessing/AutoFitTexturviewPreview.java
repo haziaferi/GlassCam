@@ -68,6 +68,29 @@ public abstract class AutoFitTexturviewPreview implements Preview, TextureView.S
         return preview_width;
     }
 
+    // C26: the whole view unless a subclass knows better (NormalPreview fits the frame inside it;
+    // AutoFitTextureView's aspect-ratio measuring is commented out, so the view fills its parent)
+    @Override
+    public int getDrawnWidth() {
+        return getViewWidth();
+    }
+
+    @Override
+    public int getDrawnHeight() {
+        return getViewHeight();
+    }
+
+    // the transform centres the frame in the view
+    @Override
+    public int getDrawnLeft() {
+        return (getViewWidth() - getDrawnWidth()) / 2;
+    }
+
+    @Override
+    public int getDrawnTop() {
+        return (getViewHeight() - getDrawnHeight()) / 2;
+    }
+
     @Override
     public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
         Log.d(TAG, "onSurfaceTextureAvailable");

@@ -160,8 +160,10 @@ public class MainRenderer implements GLSurfaceView.Renderer, SurfaceTexture.OnFr
                 avgLuma_SSBO.clearBuffer();
                 avgLumaComputeProgram.compute(width/16,height/16,oesFrameBuffer,avgLuma_SSBO);
                 int[] l = avgLuma_SSBO.getHistogramChannel();
-                // divide by total pixel count once here (shader accumulates raw sum)
-                float luma = (float)l[0] / ((float)(width/16) * (float)(height/16) * 1000000f);
+                // C26: the shader sums each pixel's 0..255 luma (unsigned); divide by the pixels the
+                // 16x16 workgroups covered. Until 4.3.108 this divided by the workgroup count.
+                float pixels = (float) (width / 16 * 16) * (float) (height / 16 * 16);
+                float luma = pixels > 0 ? (float) (l[0] & 0xffffffffL) / pixels : 0f;
                 mView.getHistogramController().getMeteringProcessor().setLuma(luma);
             }
 

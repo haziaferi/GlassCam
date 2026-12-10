@@ -4,6 +4,8 @@
 
 #include <jni.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <cstdint>
 #include <vector>
 #include <android/log.h>
 #include "../tiff/libtiff/tiffio.h"
@@ -30,19 +32,14 @@ static bool getFloats(TIFF *tif, ttag_t tag, float *out, int count)
     return true;
 }
 
-// Decodes one strip of 10-bit packed or 16-bit little-endian samples into `out` as 16-bit
-// little-endian pairs, never past `outSize` (ST9). The first frame is stored, later frames are
-// averaged with what is there (the existing merge rule).
+// Decodes one strip of 10-bit packed or 16-bit little-endian samples into `frame`, never past its
+// end (ST9).
 static void decodeStrip(const unsigned char *in, tmsize_t inLen, int bitdeep,
-                        unsigned char *out, size_t outSize, size_t &outputcount, bool first)
+                        std::vector<uint16_t> &frame, size_t &count)
 {
     auto put = [&](unsigned int px) {
-        if (outputcount + 2 > outSize)
-            return;
-        if (!first)
-            px = (px + (unsigned int)(out[outputcount] | out[outputcount + 1] << 8)) / 2;
-        out[outputcount++] = px & 0xff;
-        out[outputcount++] = (px >> 8) & 0xff;
+        if (count < frame.size())
+            frame[count++] = (uint16_t)px;
     };
     if (bitdeep == 10) {
         for (tmsize_t i = 0; i + 5 <= inLen; i += 5) {
@@ -59,22 +56,33 @@ static void decodeStrip(const unsigned char *in, tmsize_t inLen, int bitdeep,
 
 // Reads every strip of one frame. Until 4.3.105 the strip index was taken for the row index: a
 // GlassCam DNG holds one whole-image strip, so each "row" decoded the whole image again and wrote
-// (height-1) images past the end of the output buffer.
-static bool readFrame(TIFF *tif, int bitdeep, unsigned char *out, size_t outSize, bool first)
+// (height-1) images past the end of the output buffer. True only when every sample was read: a
+// short strip would add zeros to the mean (ST11), so the caller adds only a whole frame.
+static bool readFrame(TIFF *tif, int bitdeep, std::vector<uint16_t> &frame)
 {
+    std::fill(frame.begin(), frame.end(), 0);
     tmsize_t stripSize = TIFFStripSize(tif);
     if (stripSize <= 0)
         return false;
     std::vector<unsigned char> inbuf((size_t)stripSize);
-    size_t outputcount = 0;
+    size_t count = 0;
     tstrip_t strips = TIFFNumberOfStrips(tif);
     for (tstrip_t s = 0; s < strips; s++) {
         tmsize_t n = TIFFReadRawStrip(tif, s, inbuf.data(), stripSize);
         if (n < 0)
             return false;
-        decodeStrip(inbuf.data(), n, bitdeep, out, outSize, outputcount, first);
+        decodeStrip(inbuf.data(), n, bitdeep, frame, count);
     }
-    return true;
+    return count == frame.size();
+}
+
+// ST11: the stacked sample is the mean over the merged frames, so the frames are summed in 32 bits
+// and divided once. Until 4.3.108 each frame was averaged with the running result, (px + old) / 2,
+// which weighted the last frame half and the first 1/2^(n-1) (audit N7).
+static void addFrame(const std::vector<uint16_t> &frame, std::vector<uint32_t> &sum)
+{
+    for (size_t i = 0; i < sum.size(); ++i)
+        sum[i] += frame[i];
 }
 
 // A frame the stacker can read: untiled, uncompressed, 10- or 16-bit, of the first frame's size.
@@ -148,17 +156,30 @@ static void stack(const std::vector<const char *> &files, const char *outfile)
         if (TIFFGetField(tif, TIFFTAG_BLACKLEVEL, &n, &p) == 1 && p != NULL && n >= 1)
             blacklevel = p[0];
     }
+    // ST11: the illuminants go with the colour matrices copied above, so they are the first frame's
+    // (DngWriter's 21 and 17 when it has none); until 4.3.108 they were written as 17 and 21
+    uint16_t illum1 = 21, illum2 = 17;
+    {
+        uint16_t v = 0;
+        if (TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, &v) == 1)
+            illum1 = v;
+        if (TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, &v) == 1)
+            illum2 = v;
+    }
     LOGD("stack %ux%u, %i bit, white %u", width, height, bitdeep, white);
 
-    // 16-bit samples: 2 bytes each, sized in size_t (width*height*16 overflowed an int above ~134 MP)
-    const size_t outSize = (size_t)width * height * 2;
-    std::vector<unsigned char> rawOutputData(outSize, 0);
-    bool ok = readFrame(tif, bitdeep, rawOutputData.data(), outSize, true);
+    // sized in size_t (width*height*16 overflowed an int above ~134 MP)
+    const size_t samples = (size_t)width * height;
+    std::vector<uint16_t> frame(samples);
+    std::vector<uint32_t> sum(samples, 0);
+    bool ok = readFrame(tif, bitdeep, frame);
     TIFFClose(tif);
     if (!ok) {
         LOGD("cannot read %s", files[0]);
         return;
     }
+    addFrame(frame, sum);
+    uint32_t merged = 1;
 
     //read left dngs and merge them
     for (size_t i = 1; i < files.size(); ++i) {
@@ -169,15 +190,30 @@ static void stack(const std::vector<const char *> &files, const char *outfile)
         }
         uint32_t w = 0, h = 0;
         int bits = 0;
-        if (!frameShape(next, w, h, bits) || w != width || h != height) {
+        // the same bit depth too: a 16-bit frame's samples are not on a 10-bit frame's scale
+        if (!frameShape(next, w, h, bits) || w != width || h != height || bits != bitdeep) {
             LOGD("skip %s: not the first frame's shape", files[i]);
             TIFFClose(next);
             continue;
         }
-        if (!readFrame(next, bits, rawOutputData.data(), outSize, false))
+        if (readFrame(next, bits, frame)) {
+            addFrame(frame, sum);
+            merged++;
+        } else
             LOGD("skip %s: read failed", files[i]);
         TIFFClose(next);
     }
+    std::vector<uint16_t>().swap(frame);  // freed before the output buffer is made
+
+    // 16-bit little-endian samples, 2 bytes each
+    const size_t outSize = samples * 2;
+    std::vector<unsigned char> rawOutputData(outSize, 0);
+    for (size_t i = 0; i < samples; ++i) {
+        uint32_t px = (sum[i] + merged / 2) / merged;
+        rawOutputData[2 * i] = px & 0xff;
+        rawOutputData[2 * i + 1] = (px >> 8) & 0xff;
+    }
+    LOGD("stacked %u frames", merged);
 
     //create stacked dng
     tif = TIFFOpen(outfile, "w");
@@ -209,8 +245,8 @@ static void stack(const std::vector<const char *> &files, const char *outfile)
     // CameraCalibration1/2 are not written, as in DngWriter (SPEC ST8)
     if (hasNoise)
         TIFFSetField(tif, TIFFTAG_NOISEPROFILE, 6, noisemat);
-    TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, 17);
-    TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, 21);
+    TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, illum1);
+    TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, illum2);
 
     TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
 
