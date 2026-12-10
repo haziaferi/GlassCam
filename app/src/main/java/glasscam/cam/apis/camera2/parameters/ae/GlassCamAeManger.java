@@ -88,6 +88,7 @@ public class GlassCamAeManger extends AeManagerCamera2 implements MeteringProces
         Log.d(TAG, "start");
         iso = 100;
         exposuretime = default_exposuretime;
+        measureMeter.reset();
         min_exposuretime = cameraWrapperInterface.getCameraHolder().characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).getLower();
         max_exposuretime = cameraWrapperInterface.getCameraHolder().characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).getUpper();
         max_iso = cameraWrapperInterface.getCameraHolder().characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE).getUpper();
@@ -198,6 +199,7 @@ public class GlassCamAeManger extends AeManagerCamera2 implements MeteringProces
         sharedCameraBackground.post(measureMeter);
     }
 
+    private static final double MAX_EVBOOST = 3.0;
     private final MeasureMeter measureMeter = new MeasureMeter();
 
     private class MeasureMeter implements Runnable {
@@ -236,6 +238,12 @@ public class GlassCamAeManger extends AeManagerCamera2 implements MeteringProces
         }
 
         double evboost = 0;
+
+        private void reset()
+        {
+            evboost = 0;
+        }
+
         @Override
         public void run() {
             if (isWorking)
@@ -254,6 +262,8 @@ public class GlassCamAeManger extends AeManagerCamera2 implements MeteringProces
                 evboost -= 0.5 -luminance;
             else if(luminance > 0.54)
                 evboost += luminance -0.5;
+            // C26: the real 0..255 luma lags about 20 frames, so an uncapped sum overshot and hunted
+            evboost = Math.max(0, Math.min(evboost, MAX_EVBOOST));
 
             double ev = aeMath.getTargetEv(luminance, 100) + (exposureCompensationValue) + (evboost);
 

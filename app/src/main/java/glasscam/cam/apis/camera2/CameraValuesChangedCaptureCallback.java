@@ -93,6 +93,35 @@ public class CameraValuesChangedCaptureCallback extends CameraCaptureSession.Cap
         {
             return this.aeLocked;
         }
+
+        private boolean aeTriggerSeen;
+        private boolean afTriggerSeen;
+
+        public synchronized void resetTriggers()
+        {
+            aeTriggerSeen = false;
+            afTriggerSeen = false;
+        }
+
+        public synchronized void setAeTriggerSeen()
+        {
+            aeTriggerSeen = true;
+        }
+
+        public synchronized void setAfTriggerSeen()
+        {
+            afTriggerSeen = true;
+        }
+
+        public synchronized boolean getAeTriggerSeen()
+        {
+            return aeTriggerSeen;
+        }
+
+        public synchronized boolean getAfTriggerSeen()
+        {
+            return afTriggerSeen;
+        }
     }
 
 
@@ -167,6 +196,7 @@ public class CameraValuesChangedCaptureCallback extends CameraCaptureSession.Cap
             log("rest ae af lock");
             aeAfLocker.setAeLocked(false);
             aeAfLocker.setAfLocked(false);
+            aeAfLocker.resetTriggers();
             focusState = WAITFORSCAN;
         }
         else
@@ -269,11 +299,12 @@ public class CameraValuesChangedCaptureCallback extends CameraCaptureSession.Cap
                     break;
                 case CaptureResult.CONTROL_AE_STATE_PRECAPTURE:
                     log("AESTATE: PRECAPTURE");
-
+                    // C25: an earlier settled state no longer counts while AE works
+                    aeAfLocker.setAeLocked(false);
                     break;
                 case CaptureResult.CONTROL_AE_STATE_SEARCHING:
                     log("AESTATE: SEARCHING");
-
+                    aeAfLocker.setAeLocked(false);
                     break;
             }
         }
@@ -287,6 +318,14 @@ public class CameraValuesChangedCaptureCallback extends CameraCaptureSession.Cap
         if (waitForAe_af_lock != null) {
             log("ae locked: " + aeAfLocker.getAeLock() +" af locked: " + aeAfLocker.getAfLock() + " " +Thread.currentThread().getId());
             waitForAe_af_lock.on_Ae_Af_Lock(aeAfLocker);
+            // C25: a settled state counts only on results after the trigger's own frame, so one
+            // from a frame sent before the trigger cannot start the still before precapture ran
+            Integer aeTrigger = request.get(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER);
+            if (aeTrigger != null && aeTrigger == CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+                aeAfLocker.setAeTriggerSeen();
+            Integer afTrigger = request.get(CaptureRequest.CONTROL_AF_TRIGGER);
+            if (afTrigger != null && afTrigger == CaptureRequest.CONTROL_AF_TRIGGER_START)
+                aeAfLocker.setAfTriggerSeen();
         }try {
             if (settingsManager.get(SettingKeys.HISTOGRAM_STATS_QCOM) != null && settingsManager.get(SettingKeys.HISTOGRAM_STATS_QCOM).get() && result.get(CaptureResultQcom.HISTOGRAM_STATS) != null)
             {

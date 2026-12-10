@@ -163,7 +163,8 @@ public class FocusHandler extends AbstractFocusHandler implements FocusEvents
         {
             int dif = targetFocusRect.left + 1000;
             targetFocusRect.left = -1000;
-            targetFocusRect.right += dif;
+            // C26: dif is negative here; the area moves right, it used to shrink to nothing at the edge
+            targetFocusRect.right -= dif;
         }
         if (targetFocusRect.right > 1000)
         {
@@ -175,13 +176,13 @@ public class FocusHandler extends AbstractFocusHandler implements FocusEvents
         {
             int dif = targetFocusRect.top + 1000;
             targetFocusRect.top = -1000;
-            targetFocusRect.bottom += dif;
+            targetFocusRect.bottom -= dif;
         }
         if (targetFocusRect.bottom > 1000)
         {
             int dif = targetFocusRect.bottom -1000;
             targetFocusRect.bottom = 1000;
-            targetFocusRect.top -=dif;
+            targetFocusRect.top -= dif;
         }
         logFocusRect(targetFocusRect);
         return targetFocusRect;

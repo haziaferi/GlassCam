@@ -1347,6 +1347,10 @@ def check_S69():
     for name in ("iso_priority", "shutter_priority", "default"):
         need("autoExposureOn();" in seg.get(name, ""), f"{name} does not turn auto exposure back on")
     need("autoExposureOn();" not in seg.get("manual", "x autoExposureOn();"), "manual turns auto exposure on")
+    # review of #9: run on every ISO/shutter step, it re-applied the flash each time (a torch blinked)
+    need(re.search(r"boolean aeBackOn = activeAeState == AeStates\.manual \|\| aeIsOff\(\);\s*activeAeState = aeState;", body)
+         and all(re.search(r"if \(aeBackOn\)\s*autoExposureOn\(\);", seg.get(n, "")) for n in ("iso_priority", "shutter_priority")),
+         "a priority mode turns auto exposure on at every ISO or shutter step")
     on = method_body(qc, "autoExposureOn")
     need(all(s in on for s in ("CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON",
                                "exposureCompensation.setViewState(AbstractParameter.ViewState.Enabled);",
@@ -1381,12 +1385,23 @@ def check_S71():
     need(re.search(r"if \(\(settingsManager\.hasCamera2Features\(\) && aeOn\)\s*\|\|", take) and "startPreCapture(aeOn);" in take,
          "the precapture condition no longer says what it means")
     pre = method_body(pic, "startPreCapture")
-    need("(!aeOn || aeAfLocker.getAeLock())" in pre and "(!waitForAf || aeAfLocker.getAfLock())" in pre,
-         "a still with AE off waits for an AE lock that cannot come")
+    need("(!aeOn || (aeAfLocker.getAeTriggerSeen() && aeAfLocker.getAeLock()))" in pre
+         and "(!waitForAf || (aeAfLocker.getAfTriggerSeen() && aeAfLocker.getAfLock()))" in pre,
+         "a still with AE off waits for an AE lock that cannot come, or a lock from before the trigger counts")
     need(not re.search(r"\(aeAfLocker\.getAeLock\(\) \|\| hitTimeoutLocked\(\)\)", pre), "an AE-only wait is back")
     cb = read(jfile("CameraValuesChangedCaptureCallback.java"))
     flash_case = cb.partition("case CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED:")[2].partition("break;")[0]
     need("aeAfLocker.setAeLocked(true);" in flash_case, "an AE that settles on flash-required never ends the wait")
+    # review of #9: a result from a frame sent before the trigger set the lock, so a flash photo was
+    # taken before precapture ran; a trigger counts once its own frame's result is back
+    done = method_body(cb, "onCaptureCompleted")
+    wait_at = done.find("waitForAe_af_lock.on_Ae_Af_Lock(aeAfLocker);")
+    need(wait_at >= 0 and wait_at < done.find("aeAfLocker.setAeTriggerSeen();") and wait_at < done.find("aeAfLocker.setAfTriggerSeen();"),
+         "a trigger counts as seen before its own frame's result has been judged")
+    need("aeAfLocker.resetTriggers();" in method_body(cb, "setWaitForAe_af_lock"), "a new wait inherits an old trigger")
+    for state in ("CONTROL_AE_STATE_PRECAPTURE", "CONTROL_AE_STATE_SEARCHING"):
+        need("aeAfLocker.setAeLocked(false);" in cb.partition(f"case CaptureResult.{state}:")[2].partition("break;")[0],
+             f"{state} leaves an earlier settled state counting")
 
 
 def check_S72():
@@ -1400,14 +1415,20 @@ def check_S72():
     # review of batch 3: the normal preview fits the frame inside a view that fills its parent, and the
     # GL view is centred against the real display, so each preview says where it drew the frame
     normal = read(jfile("NormalPreview.java"))
-    need("float w = Math.min(vw, vh * aspect);" in method_body(normal, "fitted") and "fitted()[0]" in method_body(normal, "getDrawnWidth"),
-         "the normal preview reports its view, not the fitted frame")
+    need("float s = Math.min(Math.max(vw, vh) / frameW, Math.min(vw, vh) / frameH);" in method_body(normal, "fitted")
+         and "fitted()[0]" in method_body(normal, "getDrawnWidth"),
+         "the normal preview reports its view, or turns a portrait frame landscape, instead of the frame as fitted")
+    touch = read(jfile("ImageViewTouchAreaHandler.java"))
+    need("Math.min(previewController.getMargineTop() + previewController.getDrawnHeight(), previewController.getViewHeight())" in touch,
+         "the metering area can be dragged off the screen")
     need("glPreview.getDrawnLeft()" in method_body(read(jfile("OpenGLPreview.java")), "getDrawnLeft"),
          "the GL preview's left edge is not the margin scale() laid it out at")
     pc = read(jfile("PreviewController.java"))
     need("return getDrawnLeft();" in method_body(pc, "getMargineLeft") and "return getDrawnTop();" in method_body(pc, "getMargineTop"),
          "the view's margins come from the stream's size again")
     c1 = read(os.path.join(J, "glasscam", "cam", "apis", "camera1", "FocusHandler.java"))
+    rect1 = method_body(c1, "getFocusRect")
+    need(rect1.count("-= dif;") == 4 and "+= dif;" not in rect1, "Camera1 shrinks the focus area at the left or top edge")
     need("getFocusRect((float) x / width, (float) y / height, width, height)" in method_body(c1, "SetMeteringAreas"),
          "Camera1 metering takes pixels as fractions")
     need("toPreview(x, y)" in method_body(fih, "OnClick") and "1/ vw" not in fih, "a tap is normalised by the view again")
@@ -1432,6 +1453,11 @@ def check_S73():
     rend = read(jfile("MainRenderer.java"))
     need("(float) (width / 16 * 16) * (float) (height / 16 * 16)" in rend and "1000000f" not in rend and "& 0xffffffffL" in rend,
          "the luma sum is not divided by the pixels added")
+    # review of #9: with a real luma the uncapped correction overshot and hunted
+    ae = read(jfile("GlassCamAeManger.java"))
+    need("evboost = Math.max(0, Math.min(evboost, MAX_EVBOOST));" in ae and "MAX_EVBOOST = 3.0;" in ae
+         and "measureMeter.reset();" in method_body(ae, "start"),
+         "GlassCam AE's brightness correction is uncapped or carried over from the last start")
 
 
 def check_S74():
@@ -1451,10 +1477,12 @@ def check_S75():
     """[S-75] the stacker writes the mean of every merged frame, with the first frame's illuminants"""
     # audit N7: each frame was averaged with the running result, and the illuminants were swapped
     stack = re.sub(r"//[^\n]*", "", read(os.path.join(NATIVE, "DngStacker.cpp")))
-    need("std::vector<uint32_t> sum(" in stack and "(sum[i] + merged / 2) / merged" in stack, "the stacked sample is not a mean")
+    need("sum.assign(samples, 0);" in stack and "(sum[i] + merged / 2) / merged" in stack, "the stacked sample is not a mean")
     need(not re.search(r"px = \(px \+", stack), "a running average is back")
     need("return count == frame.size();" in stack and "|| bits != bitdeep)" in stack,
          "a short frame, or one of another bit depth, is merged into the mean")
+    need(len(re.findall(r"catch \(const std::bad_alloc &\)\s*\{\s*LOGD\(", stack)) == 2,
+         "a phone that cannot allocate the stack, or its output, aborts the app")
     need(re.search(r"uint16_t illum1 = 21, illum2 = 17;", stack)
          and "TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, &v)" in stack and "TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, &v)" in stack
          and "TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, illum1);" in stack and "TIFFSetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, illum2);" in stack,

@@ -133,9 +133,10 @@ public class NormalPreview extends AutoFitTexturviewPreview {
         float vw = getViewWidth(), vh = getViewHeight();
         if (!hasFrame || frameW <= 0 || frameH <= 0 || vw <= 0 || vh <= 0)
             return new float[] { vw, vh };
-        float aspect = (float) Math.max(frameW, frameH) / Math.min(frameW, frameH);
-        float w = Math.min(vw, vh * aspect);
-        return new float[] { w, w / aspect };
+        // C26: MatrixUtil draws the frame as the module passes it (portrait under the aspect switch),
+        // its width across the view's long side, at the largest scale that fits
+        float s = Math.min(Math.max(vw, vh) / frameW, Math.min(vw, vh) / frameH);
+        return new float[] { s * frameW, s * frameH };
     }
 
     @Override
