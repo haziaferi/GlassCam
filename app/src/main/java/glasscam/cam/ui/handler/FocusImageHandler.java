@@ -199,8 +199,14 @@ public class FocusImageHandler extends AbstractFocusImageHandler
     private final I_TouchListnerEvent meteringTouch = new I_TouchListnerEvent() {
         @Override
         public void onAreaCHanged(int x, int y, int previewWidth, int previewHeight) {
-            if (wrapper != null)
-                wrapper.getFocusHandler().SetMeteringAreas(x,y,previewWidth, previewHeight);
+            // C26: placed like a tap, then handed on in pixels of the drawn preview (until 4.3.108
+            // both APIs took the raw view pixels for 0..1 fractions)
+            float[] pos = toPreview(x, y);
+            if (wrapper != null && pos != null && wrapper.getFocusHandler() != null) {
+                int dw = previewController.getDrawnWidth();
+                int dh = previewController.getDrawnHeight();
+                wrapper.getFocusHandler().SetMeteringAreas((int) (pos[0] * dw), (int) (pos[1] * dh), dw, dh);
+            }
         }
 
         @Override
@@ -242,26 +248,36 @@ public class FocusImageHandler extends AbstractFocusImageHandler
             focusImageView.setVisibility(View.GONE);
             return;
         }
-        if (x > previewController.getPreviewWidth() + previewController.getMargineRight())
-            return;
-        Log.d(TAG, "view width/height:" + previewController.getViewWidth() + "/" + previewController.getViewHeight());
-        Log.d(TAG, "preview view width/height:" + previewController.getPreviewWidth() + "/" + previewController.getPreviewHeight());
-        Log.d(TAG, "Margin left top" + previewController.getMargineLeft() + "/" + previewController.getMargineTop());
         Log.d(TAG, "touch x y " + x + "/" + y);
-        float vw = previewController.getViewWidth();
-        float vh = previewController.getViewHeight();
-        float x_nonMargin = x - previewController.getMargineLeft();
-        float y_nonMargin = y - previewController.getMargineTop();
-        float x_pos = 1/ vw * x_nonMargin;
-        float y_pos = 1/ vh * y_nonMargin;
-        Log.d(TAG, "normalized pos  x/y " + x_pos + "/" + y_pos);
+        float[] pos = toPreview(x, y);
+        if (pos == null)
+            return;
+        Log.d(TAG, "normalized pos  x/y " + pos[0] + "/" + pos[1]);
         x -= (recthalf +previewController.getMargineLeft());
         y -= (recthalf +previewController.getMargineTop());
-        if(x_pos >=0 && x_pos <= 1 && y_pos >=0 && y_pos <= 1)
-        {
-            if (wrapper.getFocusHandler() != null)
-                wrapper.getFocusHandler().StartTouchToFocus(x,y,previewController.getViewWidth(),previewController.getViewHeight(), x_pos, y_pos);
-        }
+        if (wrapper.getFocusHandler() != null)
+            wrapper.getFocusHandler().StartTouchToFocus(x,y,previewController.getViewWidth(),previewController.getViewHeight(), pos[0], pos[1]);
+    }
+
+    /**
+     * C26: a view point as 0..1 across the frame as drawn, or null outside it; the preview says
+     * where it drew the frame (NormalPreview fits it in the view, GLPreview.scale lays its view out).
+     * Until 4.3.108 the tap was divided by the view's size after taking off a margin computed from
+     * the stream's size, so a centre tap focused about 31 % across.
+     */
+    private float[] toPreview(int x, int y)
+    {
+        float left = previewController.getDrawnLeft();
+        float top = previewController.getDrawnTop();
+        float dw = previewController.getDrawnWidth();
+        float dh = previewController.getDrawnHeight();
+        if (dw <= 0 || dh <= 0)
+            return null;
+        float nx = (x - left) / dw;
+        float ny = (y - top) / dh;
+        if (nx < 0 || nx > 1 || ny < 0 || ny > 1)
+            return null;
+        return new float[] { nx, ny };
     }
 
 

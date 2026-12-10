@@ -254,8 +254,10 @@ public class CameraValuesChangedCaptureCallback extends CameraCaptureSession.Cap
                     break;
                 case CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED:
                     flashRequired = true;
-
-                    //SetParameter(CaptureRequest.CONTROL_AE_LOCK, true);
+                    // C25: AE has settled, on an exposure that needs the flash; until 4.3.108 only
+                    // CONVERGED and LOCKED ended the precapture wait, so a low-light photo with
+                    // auto flash sat out the 1 s timeout
+                    aeAfLocker.setAeLocked(true);
                     log("AESTATE: FLASH_REQUIRED");
                     break;
                 case CaptureResult.CONTROL_AE_STATE_INACTIVE:

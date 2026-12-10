@@ -220,23 +220,45 @@ public class PreviewController implements PreviewControllerInterface
     }
 
     @Override
+    public int getDrawnWidth() {
+        return preview.getDrawnWidth();
+    }
+
+    @Override
+    public int getDrawnHeight() {
+        return preview.getDrawnHeight();
+    }
+
+    @Override
+    public int getDrawnLeft() {
+        return preview.getDrawnLeft();
+    }
+
+    @Override
+    public int getDrawnTop() {
+        return preview.getDrawnTop();
+    }
+
+    @Override
     public void setRotation(int width, int height, int rotation) {
         preview.setRotation(width,height,rotation);
     }
 
+    // C26: the margins are the drawn frame's; until 4.3.108 they came from the camera stream's size,
+    // which matches the drawn size only when the stream is as tall as the screen
     @Override
     public int getMargineLeft() {
-        return getViewWidth()/2 - getPreviewWidth()/2;
+        return getDrawnLeft();
     }
 
     @Override
     public int getMargineRight() {
-        return getViewWidth()/2 - getPreviewWidth()/2;
+        return getViewWidth() - getDrawnLeft() - getDrawnWidth();
     }
 
     @Override
     public int getMargineTop() {
-        return getViewHeight()/2 - getPreviewHeight()/2;
+        return getDrawnTop();
     }
 
     public void changePreviewPostProcessing()

@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -32,6 +33,10 @@ public class RawToDng
 
     private OpCode opCode;
     private ParcelFileDescriptor fileout;
+    // ST11: the native writer points into these objects' structs, which their finalizers free.
+    // Until 4.3.108 only the pointers were kept, so a GC before WriteDNG was a use-after-free (audit N4).
+    private ExifInfo exifInfo;
+    private GpsInfo gpsInfo;
 
     private native ByteBuffer init();
     private native void recycle(ByteBuffer byteBuffer);
@@ -93,14 +98,16 @@ public class RawToDng
         return GetRawBytesSize(byteBuffer);
     }
 
-    public void SetGpsData(ByteBuffer gpsBuffer)
+    public void SetGpsData(GpsInfo gps)
     {
-        if (byteBuffer != null)
-            SetGPSData(byteBuffer, gpsBuffer);
+        gpsInfo = gps;
+        if (byteBuffer != null && gps != null)
+            SetGPSData(byteBuffer, gps.getByteBuffer());
     }
 
     public void setExifData(ExifInfo exifData)
     {
+        exifInfo = exifData;
         SetExifData(exifData.getByteBuffer(),byteBuffer);
         SetDateTime(StorageFileManager.getStringExifPattern().format(new Date()),byteBuffer);
     }
@@ -211,6 +218,14 @@ public class RawToDng
         boolean written = WriteDNG(byteBuffer);
         recycle(byteBuffer);
         byteBuffer = null;
+        // ST11: nothing may finalize what the writer read until it has returned
+        Reference.reachabilityFence(exifInfo);
+        Reference.reachabilityFence(gpsInfo);
+        Reference.reachabilityFence(opCode);
+        Reference.reachabilityFence(profile);
+        Reference.reachabilityFence(profile.matrixes);
+        exifInfo = null;
+        gpsInfo = null;
         if (fileout != null) {
             try {
                 fileout.close();

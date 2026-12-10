@@ -36,6 +36,11 @@ public interface Preview
     int getViewHeight();
     int getPreviewWidth();
     int getPreviewHeight();
+    /** C26: where the frame is drawn in the view's coordinates (the stream size says neither) */
+    int getDrawnLeft();
+    int getDrawnTop();
+    int getDrawnWidth();
+    int getDrawnHeight();
     void setRotation(int width, int height,int rotation);
     void setHistogramFeed(HistogramFeed feed);
     void clear();

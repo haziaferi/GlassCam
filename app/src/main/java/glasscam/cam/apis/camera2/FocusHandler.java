@@ -106,27 +106,24 @@ public class FocusHandler extends AbstractFocusHandler<Camera2>
         x_pos = clamp(x_pos,sensorSize.width());
         y_pos = clamp(y_pos,sensorSize.height());
         Log.d(TAG,"clamp x pos:" + x_pos + " y pos:" + y_pos);
-        return new MeteringRectangle(x_pos-focusSize, y_pos-focusSize,x_pos+focusSize,y_pos+focusSize,MeteringRectangle.METERING_WEIGHT_MAX-1);
+        // C26: this constructor takes left, top, width, height; until 4.3.108 it got right and bottom
+        return new MeteringRectangle(x_pos - focusSize, y_pos - focusSize, 2 * focusSize, 2 * focusSize, MeteringRectangle.METERING_WEIGHT_MAX-1);
     }
 
+    // C26: the centre moves inside [focusSize, max - focusSize]; the old clamp pushed a far edge outward
     private int clamp(int in, int max)
     {
-        if (in -focusSize < 0)
-        {
-            in = in + (in -focusSize)*-1;
-        }
-        if (in +focusSize > max)
-        {
-            in = in - (max - (in +focusSize));
-        }
-        return in;
+        return Math.max(focusSize, Math.min(in, max - focusSize));
     }
 
 
     @Override
     public void SetMeteringAreas(int x, int y, int width, int height)
     {
-        MeteringRectangle[] mre = {translateScreenToCameraPos(x,y)};
+        // C26: pixels of the drawn preview (FocusImageHandler) as 0..1 fractions
+        if (width <= 0 || height <= 0)
+            return;
+        MeteringRectangle[] mre = {translateScreenToCameraPos((float) x / width, (float) y / height)};
         cameraUiWrapper.captureSessionHandler.setMeteringArea(mre);
     }
 

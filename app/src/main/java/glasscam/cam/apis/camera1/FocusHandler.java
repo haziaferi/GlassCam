@@ -130,7 +130,11 @@ public class FocusHandler extends AbstractFocusHandler implements FocusEvents
     @Override
     public void SetMeteringAreas(int x, int y, int width, int height)
     {
-        ((CameraHolder) cameraUiWrapper.getCameraHolder()).SetMeteringAreas(getFocusRect(x,y, width, height));
+        // C26: pixels of the drawn preview as the 0..1 fractions getFocusRect takes (until 4.3.108
+        // raw pixels went in, and the clamp put every drag in the bottom-right corner)
+        if (width <= 0 || height <= 0)
+            return;
+        ((CameraHolder) cameraUiWrapper.getCameraHolder()).SetMeteringAreas(getFocusRect((float) x / width, (float) y / height, width, height));
     }
 
     private Rect getFocusRect(float inputx, float inputy, int width, int height)

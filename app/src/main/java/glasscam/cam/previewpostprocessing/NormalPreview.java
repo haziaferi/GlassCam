@@ -117,6 +117,27 @@ public class NormalPreview extends AutoFitTexturviewPreview {
         view.setTransform(matrix);
     }
 
+    // C26: the frame as applyTransform fits it, centred in the (landscape) view: its long side
+    // across, scaled down until it fits both ways (C18: 1440 px wide in the 9 Pro's 2316 px view)
+    @Override
+    public int getDrawnWidth() {
+        return Math.round(fitted()[0]);
+    }
+
+    @Override
+    public int getDrawnHeight() {
+        return Math.round(fitted()[1]);
+    }
+
+    private float[] fitted() {
+        float vw = getViewWidth(), vh = getViewHeight();
+        if (!hasFrame || frameW <= 0 || frameH <= 0 || vw <= 0 || vh <= 0)
+            return new float[] { vw, vh };
+        float aspect = (float) Math.max(frameW, frameH) / Math.min(frameW, frameH);
+        float w = Math.min(vw, vh * aspect);
+        return new float[] { w, w / aspect };
+    }
+
     @Override
     public void setHistogramFeed(HistogramFeed feed) {
 

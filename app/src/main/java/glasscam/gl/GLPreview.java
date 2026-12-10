@@ -18,6 +18,22 @@ public class GLPreview extends GLSurfaceView {
     private TextureView.SurfaceTextureListener surfaceTextureListener;
     private boolean focuspeak_enabled = false;
     private boolean zebra_enabled= false;
+    // C26: the size scale() lays the view out at, for placing a tap on the preview
+    private volatile int drawnWidth;
+    private volatile int drawnHeight;
+    private volatile int drawnLeft;
+
+    public int getDrawnLeft() {
+        return drawnLeft;
+    }
+
+    public int getDrawnWidth() {
+        return drawnWidth;
+    }
+
+    public int getDrawnHeight() {
+        return drawnHeight;
+    }
     private HistogramController histogramController;
 
     public enum PreviewProcessors
@@ -143,6 +159,9 @@ public class GLPreview extends GLSurfaceView {
             layout.rightMargin = layout.leftMargin;
         }
 
+        drawnLeft = layout.leftMargin;
+        drawnWidth = layout.width;
+        drawnHeight = layout.height;
         this.post(()-> this.setLayoutParams(layout));
     }
 

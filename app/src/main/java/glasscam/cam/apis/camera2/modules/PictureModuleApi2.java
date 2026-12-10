@@ -396,9 +396,14 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         }
         onStartTakePicture();
 
-        if (settingsManager.hasCamera2Features() && (cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF)
-                || cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE) != CaptureRequest.CONTROL_AF_MODE_OFF) {
-            startPreCapture();
+        Integer aeMode = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE);
+        boolean aeOn = aeMode == null || aeMode != CaptureRequest.CONTROL_AE_MODE_OFF;
+        // C25: a precapture with AE off waits only for the AF it starts (startPreCapture); until
+        // 4.3.108 it waited for an AE convergence that cannot come, 1 s on every photo (audit D9)
+        Integer afMode = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE);
+        if ((settingsManager.hasCamera2Features() && aeOn)
+                || afMode == null || afMode != CaptureRequest.CONTROL_AF_MODE_OFF) {
+            startPreCapture(aeOn);
         }
         else
         {
@@ -407,26 +412,23 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         }
     }
 
+    // an unset mode (null) is not continuous; until 4.3.108 it was unboxed and threw
     private boolean isContAutoFocus()
     {
-        return cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE) == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
-                cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE) == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+        Integer af = cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AF_MODE);
+        return af != null && (af == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE || af == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
     }
 
-    private void startPreCapture() {
+    private void startPreCapture(boolean aeOn) {
+        final boolean waitForAf = isContAutoFocus();
         PictureModuleApi2.this.setCaptureState(STATE_WAIT_FOR_PRECAPTURE);
         cameraUiWrapper.cameraBackroundValuesChangedListner.setWaitForAe_af_lock(new CameraValuesChangedCaptureCallback.WaitForAe_Af_Lock() {
             @Override
             public void on_Ae_Af_Lock(CameraValuesChangedCaptureCallback.AeAfLocker aeAfLocker) {
                 Log.d(TAG, "ae locked: " + aeAfLocker.getAeLock() +" af locked: " + aeAfLocker.getAfLock());
                 if (mState == STATE_WAIT_FOR_PRECAPTURE) {
-                    if (isContAutoFocus()) {
-                        if ((aeAfLocker.getAfLock() && aeAfLocker.getAeLock()) || hitTimeoutLocked()) {
-                            cameraUiWrapper.cameraBackroundValuesChangedListner.setWaitForAe_af_lock(null);
-                            setCaptureState(STATE_PICTURE_TAKEN);
-                            captureStillPicture();
-                        }
-                    } else if (aeAfLocker.getAeLock() || hitTimeoutLocked()) {
+                    // C25: wait only for what was started (AE precapture with AE on, AF under continuous AF)
+                    if (((!aeOn || aeAfLocker.getAeLock()) && (!waitForAf || aeAfLocker.getAfLock())) || hitTimeoutLocked()) {
                         cameraUiWrapper.cameraBackroundValuesChangedListner.setWaitForAe_af_lock(null);
                         setCaptureState(STATE_PICTURE_TAKEN);
                         captureStillPicture();
@@ -437,11 +439,8 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
         Log.d(TAG,"Start AE Precapture");
         startTimerLocked();
 
-        if (cameraUiWrapper.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF)
-            cameraUiWrapper.captureSessionHandler.StartAePrecapture();
-        if (isContAutoFocus())
-            cameraUiWrapper.captureSessionHandler.SetPreviewParameter(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START,false);
-        cameraUiWrapper.captureSessionHandler.capture();
+        // C25: one frame carries the triggers; the preview request is back to IDLE after it
+        cameraUiWrapper.captureSessionHandler.sendTriggers(aeOn, waitForAf);
     }
 
     protected void onStartTakePicture()
