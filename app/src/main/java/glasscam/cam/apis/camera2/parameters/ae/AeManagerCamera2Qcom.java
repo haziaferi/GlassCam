@@ -49,6 +49,8 @@ public class AeManagerCamera2Qcom extends AeManagerCamera2 {
 
     @Override
     public void setAeMode(AeStates aeState) {
+        // C25: every ISO or shutter step comes back here; turning AE on each time re-applied the flash
+        boolean aeBackOn = activeAeState == AeStates.manual || aeIsOff();
         activeAeState = aeState;
         switch (aeState)
         {
@@ -69,13 +71,15 @@ public class AeManagerCamera2Qcom extends AeManagerCamera2 {
                     cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequest.SENSOR_EXPOSURE_TIME,exposuretime,true);
                 break;
             case iso_priority:
-                autoExposureOn();
+                if (aeBackOn)
+                    autoExposureOn();
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_use_iso_value,isoVal ,true);
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_select_priority, CaptureRequestQcom.ExposureTimePriority_OFF,true);
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_use_iso_exp_priority, CaptureRequestQcom.IsoPriority_ON,true);
                 break;
             case shutter_priority:
-                autoExposureOn();
+                if (aeBackOn)
+                    autoExposureOn();
                 applyExpotime();
                 cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequestQcom.org_codeaurora_qcamera3_iso_exp_priority_select_priority, CaptureRequestQcom.ExposureTimePriority_ON,true);
                 break;
@@ -89,6 +93,11 @@ public class AeManagerCamera2Qcom extends AeManagerCamera2 {
 
     // C25: auto and both priority modes run with auto exposure on; until 4.3.108 only auto turned
     // it back on, so leaving manual for a priority mode kept AE off and the manual shutter (audit D4)
+    private boolean aeIsOff() {
+        Integer mode = cameraWrapperInterface.captureSessionHandler.getPreviewParameter(CaptureRequest.CONTROL_AE_MODE);
+        return mode != null && mode == CaptureRequest.CONTROL_AE_MODE_OFF;
+    }
+
     private void autoExposureOn() {
         exposureCompensation.setViewState(AbstractParameter.ViewState.Enabled);
         cameraWrapperInterface.captureSessionHandler.SetParameterRepeating(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON,true);

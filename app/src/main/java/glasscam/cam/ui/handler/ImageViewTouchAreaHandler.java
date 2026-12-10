@@ -131,7 +131,9 @@ public class ImageViewTouchAreaHandler implements OnTouchListener
                     // C26: the area stays on the frame as drawn
                     if (event.getX() - difx > previewController.getMargineLeft() && event.getX() - difx + imageView.getWidth() < previewController.getMargineLeft() + previewController.getDrawnWidth())
                         imageView.setX(event.getX() - difx);
-                    if (event.getY() - dify > previewController.getMargineTop() && event.getY() - dify + imageView.getHeight() < previewController.getMargineTop() + previewController.getDrawnHeight())
+                    // the OpenGL view can be laid out taller than the screen: only the part on it counts
+                    if (event.getY() - dify > previewController.getMargineTop() && event.getY() - dify + imageView.getHeight()
+                            < Math.min(previewController.getMargineTop() + previewController.getDrawnHeight(), previewController.getViewHeight()))
                         imageView.setY(event.getY() - dify);
                     /*
       distance in pixel? to move bevor it gets detected as move

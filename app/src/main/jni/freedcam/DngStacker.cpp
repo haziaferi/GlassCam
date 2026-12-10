@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <cstdint>
+#include <new>
 #include <vector>
 #include <android/log.h>
 #include "../tiff/libtiff/tiffio.h"
@@ -170,8 +171,17 @@ static void stack(const std::vector<const char *> &files, const char *outfile)
 
     // sized in size_t (width*height*16 overflowed an int above ~134 MP)
     const size_t samples = (size_t)width * height;
-    std::vector<uint16_t> frame(samples);
-    std::vector<uint32_t> sum(samples, 0);
+    // ST11: about 6 bytes a sample; a phone that cannot hold them skips the stack, not the app
+    std::vector<uint16_t> frame;
+    std::vector<uint32_t> sum;
+    try {
+        frame.resize(samples);
+        sum.assign(samples, 0);
+    } catch (const std::bad_alloc &) {
+        LOGD("cannot allocate a %ux%u stack", width, height);
+        TIFFClose(tif);
+        return;
+    }
     bool ok = readFrame(tif, bitdeep, frame);
     TIFFClose(tif);
     if (!ok) {
@@ -207,7 +217,13 @@ static void stack(const std::vector<const char *> &files, const char *outfile)
 
     // 16-bit little-endian samples, 2 bytes each
     const size_t outSize = samples * 2;
-    std::vector<unsigned char> rawOutputData(outSize, 0);
+    std::vector<unsigned char> rawOutputData;
+    try {
+        rawOutputData.assign(outSize, 0);
+    } catch (const std::bad_alloc &) {
+        LOGD("cannot allocate the stacked output");
+        return;
+    }
     for (size_t i = 0; i < samples; ++i) {
         uint32_t px = (sum[i] + merged / 2) / merged;
         rawOutputData[2 * i] = px & 0xff;

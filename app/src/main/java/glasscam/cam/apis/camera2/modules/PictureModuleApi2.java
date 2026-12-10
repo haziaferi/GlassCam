@@ -427,8 +427,10 @@ public class PictureModuleApi2 extends AbstractModuleApi2 implements RdyToSaveIm
             public void on_Ae_Af_Lock(CameraValuesChangedCaptureCallback.AeAfLocker aeAfLocker) {
                 Log.d(TAG, "ae locked: " + aeAfLocker.getAeLock() +" af locked: " + aeAfLocker.getAfLock());
                 if (mState == STATE_WAIT_FOR_PRECAPTURE) {
-                    // C25: wait only for what was started (AE precapture with AE on, AF under continuous AF)
-                    if (((!aeOn || aeAfLocker.getAeLock()) && (!waitForAf || aeAfLocker.getAfLock())) || hitTimeoutLocked()) {
+                    // C25: wait only for what was started (AE precapture with AE on, AF under continuous AF),
+                    // and only on results after the frame that carried the trigger
+                    if (((!aeOn || (aeAfLocker.getAeTriggerSeen() && aeAfLocker.getAeLock()))
+                            && (!waitForAf || (aeAfLocker.getAfTriggerSeen() && aeAfLocker.getAfLock()))) || hitTimeoutLocked()) {
                         cameraUiWrapper.cameraBackroundValuesChangedListner.setWaitForAe_af_lock(null);
                         setCaptureState(STATE_PICTURE_TAKEN);
                         captureStillPicture();
